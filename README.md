@@ -54,7 +54,7 @@ GG/
 | eth1 | **RTL8111**，挂在 `pcie2x1l1@fe180000`（域3，bus 0x31） | 权威件 `&pcie2x1l1` + `rtl8111_isolate` pinctrl |
 | SATA | **仅 1 路** `sata0@fe210000` | 出厂 DTB（fe220000/fe230000 均 disabled） |
 | USB | **USB 3.0 ×2（外置 A 座 `usbhost3_0` + OTG 口 `usbdrd3_0`，后者 `dr_mode=host` + `extcon=<&u2phy0>`）+ USB 2.0 排针 ×4**；DTS 里第三个 USB3 控制器 `usbdrd3_1` 无外部连接器，供 mini-PCIe 4G 模组。全树无 fusb302；**板上无 Type-C**，规格书与官网参数页全文均无此字样 | 定昌规格书 + 官网参数页 + 出厂 BSP dtsi + 本仓 DTB 逐控制器核对 |
-| 显示 | **HDMI OUT ×2（8K）+ HDMI-IN（4K）**已使能；`dp0`/`dp1` 控制器虽 `okay`，但规格书与官网均未列 DP 口，且与 USB3 共用 `usbdp_phy0/1` ⇒ 按「无 DP 口」理解；**LVDS×1 / eDP×2 / MIPI DSI×1 硬件有接口，但原厂 DTS 全 disabled**（见第六节 TODO-10） | 定昌规格书 + 出厂 DTB |
+| 显示 | **HDMI OUT ×2（8K）+ HDMI-IN（4K）**已使能；`dp0`/`dp1` 控制器虽 `okay`，但规格书与官网均未列 DP 口，且与 USB3 共用 `usbdp_phy0/1` ⇒ 按「无 DP 口」理解；LVDS×1 / eDP×2 / MIPI DSI×1 硬件有接口但 DTS 未使能 —— **本项目不用（不接本地屏）**，见第六节 TODO-10 | 定昌规格书 + 出厂 DTB |
 | M.2 NVMe | **默认不可用**：原厂 BSP 用 `#if 0` 注释了 `pcie3x4@fe150000` 与 `pcie30phy@fee80000`（`dts:609-620`），两者均 `disabled`；要接 NVMe 须删掉该注释块重编 | 出厂 BSP dts 逐行 + DTB 实查 |
 | PMIC | RK806 单体，SPI2 attach（`/spi@feb20000/rk806single@0`） | 内核树 rk806-single.dtsi + 出厂 DTB |
 | RTC / 音频 | hym8563 / es8388 | 权威件 |
@@ -188,7 +188,7 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 | 7 | **HDMI-IN 采集栈**：v1 只保证节点使能，rkisp/rkcif 采集链路未调 | v4l2-ctl 实测 | v2 里程碑 |
 | 8 | **SYS LED**：`work_led` = GPIO3_B7 / ACTIVE_HIGH / heartbeat | 上电后板上 SYS 灯应呈心跳式闪烁；`cat /sys/class/leds/work/trigger` 应为 `[heartbeat]`；`ls /sys/class/leds/` | (2i) 判据 4 条 |
 | 9 | **风扇**：接口无 GPIO 使能（出厂 DTS 无 fan 节点） | 插 5V 风扇应上电即转、无法软件调速；若实测不转 ⇒ 接口本身需查硬件，与 DTS 无关 | 判据 (2j) 反向断言 |
-| 10 | **屏与摄像头接口未使能**：官网参数页列了 LVDS×1(1080P)/eDP×2(4K)/MIPI DSI×1(4K)/双 MIPI 摄像头（可转 8 路 AHD），但原厂 DTS 里 `dsi`/`edp`/`rgb`/`rkisp`/`rkcif`/`mipi*-csi2` **全是 disabled** | 要用得从 RK3588 EVB 参考 DTS 搬屏参与 sensor 配置，改完重跑三道门；背光 `pwm14` 与 `vcc3v3-lcd0-n` 已就绪 | v2 里程碑 |
+| 10 | ~~屏与摄像头接口未使能~~ —— **本项目不需要（无显示/视觉需求）**：LVDS×1、eDP×2、MIPI DSI×1、双 MIPI 摄像头在原厂 DTS 里全是 `disabled` | 业主已确认本机不使用本地屏与摄像头，输出走 HDMI；这四项不作交付要求。将来要用再从 RK3588 EVB 参考 DTS 搬屏参与 sensor 配置 | 不排期 |
 
 ## 七、与上游的同步口径
 
