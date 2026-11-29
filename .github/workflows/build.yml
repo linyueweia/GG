@@ -14,9 +14,17 @@
 #   ④ build   ：整机构建 + 产物上传 + 镜像自证 + **自动发布固件 GitHub Release**
 #               （tag 形如 dc-a588-<UTC日期>-r<run_number>，含 .img.xz + 双 sha256 + 发布说明，
 #                直接发布为正式 Release）
-#   缓存：build/cache/sources（内核/U-Boot worktree，增量编译）+ build/cache/rootfs
-#         （rootfs tarball）跨 run 复用，dtb job 的内核树 tarball 也缓存。
-#         首轮冷缓存仍慢；第二次构建起显著提速（内核增量 + 免 debootstrap）。
+#   刻意【不使用】任何 actions/cache：
+#     run 46261130264 实锤 —— 框架的源码目录是 git worktree（build/cache/sources/<git>/<ref>
+#     里的 .git 只是指向 build/cache/git-bare/<git>/.git/worktrees/<ref> 的指针文件）。
+#     只缓存 sources 而不缓存 git-bare，恢复后指针天然悬空，框架检出时
+#     （lib/functions/general/git.sh:153 fetch_from_repo）直接 exit 43：
+#       "Bare repo worktree gitdir not found: .../u-boot/.git/worktrees/next-dev-v2024.10/gitdir"
+#     框架对该情形没有重建自愈分支，只在重启 worktree 才自愈。历史上首次构建缓存里
+#     尚无 u-boot worktree，故能过；第二次恢复完整缓存必挂 —— 这是设计层面的坑，
+#     不是偶发抖动。而实测带缓存那次（r7）耗时 1h25m，与无缓存全编基本相同，
+#     即增量收益≈0、风险却是 100% 必挂，故整套移除，回到每次全新检出的确定性构建。
+#   代价：内核全编（~45-60 分钟）+ u-boot 全编（~5 分钟）+ rootfs debootstrap（~20 分钟）。
 #
 # 定时触发只有这一条链：上游无变化且 roceos 无新版 ⇒ 前三步几分钟跑完就结束。
 # 手动触发用 inputs.task 只做其中一段。
@@ -225,25 +233,13 @@ jobs:
           echo "--- board-parity-check 自测（内存合成 DTB + 字节级负例）---"
           python3 a588/tools/board-parity-check.py --selftest
 
-      - name: Restore kernel tarball cache（DTB 快验用的内核树片段）
-        # ~250MB codeload 包缓存复用，省 1-2 分钟下载；key 带 run_id 滚动刷新。
-        uses: actions/cache@v4
-        with:
-          path: /tmp/kern.tar.gz
-          key: kern-tar-rk-6.1-rkr5.1-${{ github.run_id }}
-          restore-keys: |
-            kern-tar-rk-6.1-rkr5.1-
-
       - name: 取内核树里的 dts / dt-bindings（codeload tar 片段）
+        # 不使用 actions/cache（见文件头：缓存一律不用，避免任何跨 run 残留状态）。
+        # 每次直接下载 ~250MB，runner 带宽下 30-60 秒。
         run: |
           set -e
-          if [ -s /tmp/kern.tar.gz ]; then
-            echo "--- 命中内核树缓存，跳过下载"
-            ls -lh /tmp/kern.tar.gz
-          else
-            curl -fL --retry 3 -o /tmp/kern.tar.gz \
-              https://codeload.github.com/armbian/linux-rockchip/tar.gz/refs/heads/rk-6.1-rkr5.1
-          fi
+          curl -fL --retry 3 -o /tmp/kern.tar.gz \
+            https://codeload.github.com/armbian/linux-rockchip/tar.gz/refs/heads/rk-6.1-rkr5.1
           ls -lh /tmp/kern.tar.gz
           mkdir -p kern
           tar -xzf /tmp/kern.tar.gz -C kern --strip-components=1 --wildcards \
@@ -319,23 +315,18 @@ jobs:
           ref: easepi-v26.02
           path: build
 
-      - name: Restore build caches（内核 worktree + rootfs，跨 run 加速）
-        # 框架刻意不用 ccache（USE_CCACHE 默认 no：kernel worktree 复用更有效）。
-        # 两个目录跨 run 缓存后：
-        #   cache/sources —— 内核/U-Boot 源码 worktree（含上次编译的 .o）：内核增量编译，
-        #                    全量编内核 ~40-60 分钟 → 增量通常 ~10 分钟以内
-        #   cache/rootfs  —— rootfs tarball（debootstrap + 包安装产物）：直接解包，
-        #                    省 ~15-30 分钟
-        # 滚动 key：restore 按前缀回退取最近一次，save 用 run_id 新 key（永不冲突）。
-        # GitHub 缓存仓库总量 10GB，按 LRU 淘汰；本仓两目录合计约 3-5GB，安全。
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            build/cache/sources
-            build/cache/rootfs
-          key: a588-buildcache-v1-${{ github.run_id }}
-          restore-keys: |
-            a588-buildcache-v1-
+      - name: 断言构建目录为干净状态（零跨 run 残留）
+        # 不使用 actions/cache（原因见文件头：worktree 指针悬空 → exit 43）。
+        # 这里显式断言，防止未来有人把 cache 步骤加回来时静默复用半残目录：
+        #   build/cache/sources 若存在且是 worktree，必有 .git 指针文件；
+        #   一旦残留就必须删掉，让框架全新检出。
+        run: |
+          set -e
+          if [ -e build/cache/sources ] || [ -e build/cache/rootfs ]; then
+            echo "!! 检测到跨 run 残留的 build 缓存目录，删除以确保干净构建"
+            rm -rf build/cache/sources build/cache/rootfs
+          fi
+          echo "✅ build 目录为全新检出，无跨 run 状态"
 
       - name: Inject DC_A588 board support
         run: |
@@ -802,25 +793,9 @@ jobs:
           done
           echo "✅ 已发布并回读验证：https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
 
-      - name: Prune stale rootfs cache tarballs（防缓存配额膨胀）
-        # rootfs tarball 按 年月+包集合哈希 命名，跨 run 会累积；只留最近 2 个
-        # （当次 + 上一版回退），其余删除后再保存缓存。
+      - name: 报告构建产物体积（缓存已移除，仅留观测）
         if: success()
         run: |
           set -eu
-          if [ -d build/cache/rootfs ]; then
-            ls -1t build/cache/rootfs/*.tar.zst 2>/dev/null | tail -n +3 | while read -r f; do
-              echo "清理过期 rootfs 缓存: $(basename "$f")"; rm -f "$f"
-            done || true
-            du -sh build/cache/sources build/cache/rootfs 2>/dev/null || true
-          fi
-
-      - name: Save build caches（供下次构建增量加速）
-        # 构建成功才保存；worktree 里已带本次内核编译产物，下次跑增量。
-        if: success()
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            build/cache/sources
-            build/cache/rootfs
-          key: a588-buildcache-v1-${{ github.run_id }}
+          du -sh build/cache/sources build/cache/rootfs 2>/dev/null || true
+          ls -lh build/output/images/ 2>/dev/null || true
