@@ -186,7 +186,10 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 | 5 | **U-Boot defconfig**：generic 是否正常引导 | 首刷看串口 U-Boot banner；异常换 `rock-5b-rk3588_defconfig` | `dc-a588.csc` BOOTCONFIG |
 | 6 | **首次真实产物 DTB 夹具**：把 CI 产出的 DTB 存入 `tools/tests/fixtures/`，自测从"合成"升级为"真件+字节篡改" | dtb job 产物 | `board-parity-check.py` selftest |
 | 7 | **HDMI-IN 采集栈**：v1 只保证节点使能，rkisp/rkcif 采集链路未调 | v4l2-ctl 实测 | v2 里程碑 |
-| 8 | **SYS LED**：`work_led` = GPIO3_B7 / ACTIVE_HIGH / heartbeat | 上电后板上 SYS 灯应呈心跳式闪烁；`cat /sys/class/leds/work/trigger` 应为 `[heartbeat]`；`ls /sys/class/leds/` | (2i) 判据 4 条 |
+| 8 | **SYS LED**：`work_led` = GPIO3_B7 / ACTIVE_HIGH / heartbeat —— **⚠️ 该脚与触摸屏 RST 同脚**（规格书 6.1.15 与 DTS `gt911 reset-gpio` 都写 GPIO3_B7）。`i2c5` 出厂 disabled，眼下不冲突；一旦启用触摸，LED 会持续翻转触摸复位脚 | 上电后看板上 SYS 灯是否心跳闪烁；`cat /sys/class/leds/work/trigger` 应为 `[heartbeat]`。**若灯不亮 ⇒ 说明这块板的 LED 不在 GPIO3_B7**（dtsi 的 leds 是 RK 模板残留，见 10.7） | (2i) 判据 4 条 |
+| 11 | **GPIO 排针 IO1 与 WiFi 抢同一个脚**：规格书 6.1.16 标 IO1 = `GPIO3_A0`，而 `sdiom1_pins`（SDIO 6 根 = GPIO3_A0~A5）也用它，本仓增强②启用 `&sdio` 后 A0 归 WiFi | 若不用 WiFi 而要用 IO1 ⇒ 关 `&sdio`；两者不可兼得。`sdiom1` 的 A0 是 SDIO_CLK，无法只让出这一根 | `spec-pins-crosscheck.py` 报 ⚠️ |
+| 12 | **USB1(OTG) VBUS 使能脚二义性**：规格书 6.2 表写 `GPIO1-A4-D`，而 BSP 把 `GPIO1_A4` 用作 `rtl8111_isolate`（`pcie2x1l1` 的 pinctrl-0，上拉） | 实测：在 Linux 里 `gpioset` 翻转 GPIO1_A4，同时看 OTG 口 VBUS 电压与 `lspci` 里 RTL8111 是否掉链路。谁响应，规格书 6.2 表就对应哪一边 | `spec-pins-crosscheck.py` 报 ⚠️ |
+| 13 | **ADC1 被音量键占用**：规格书 6.1.14 的 ADC1 是 4pin 口第 1 脚（模拟输入），但 dtsi 的 `adc-keys` 用 `saradc ch1` 做 vol-up/vol-down | 外部往 ADC1 加电压会误触发音量键。若要用外部 ADC，需把 `adc_keys` 置 `disabled` 释放 ch1 | `spec-pins-crosscheck.py` 报 ℹ️ |
 | 9 | **风扇**：接口无 GPIO 使能（出厂 DTS 无 fan 节点） | 插 5V 风扇应上电即转、无法软件调速；若实测不转 ⇒ 接口本身需查硬件，与 DTS 无关 | 判据 (2j) 反向断言 |
 | 10 | ~~屏与摄像头接口未使能~~ —— **本项目不需要（无显示/视觉需求）**：LVDS×1、eDP×2、MIPI DSI×1、双 MIPI 摄像头在原厂 DTS 里全是 `disabled` | 业主已确认本机不使用本地屏与摄像头，输出走 HDMI；这四项不作交付要求。将来要用再从 RK3588 EVB 参考 DTS 搬屏参与 sensor 配置 | 不排期 |
 
@@ -273,7 +276,7 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 | 板级判据 | **80/80**，判据自测 **30/30** |
 | 白名单 | 节点级 0 条、前缀级 0 条、属性级 1 条 —— 换基线后把旧基线时期的几十条豁免**全部清空**（留着只会掩盖真差异） |
 
-### 10.4 三道门（改 DTS 后必须全过，CI 已按此编排）
+### 10.4 四道门（改 DTS 后必须全过，CI 已按此编排）
 
 ```bash
 # ⓪ 基线件没被动过
@@ -288,7 +291,14 @@ python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb build/board.dtb
 
 # ③ 引脚级逐脚对照（A 类漏接 / C1 类功能错位必须 0，C2 类必须登记）
 python3 tools/pin-map-audit.py factory/rk3588-dc-a588.dtb build/board.dtb
+
+# ④ 规格书引脚核对（不依赖基线，直接对官方规格书 V04 求值；见 10.7）
+python3 tools/spec-pins-crosscheck.py build/board.dtb
 ```
+
+前 ①~③ 都是「本仓 vs 基线」，**基线错则三道门一起错**。④ 用官方规格书的逐脚定义表
+直接对 DTB 求值，是唯一能发现「基线本身与实物不符」的一道。已登记的 3 处已知取舍
+写在脚本 `SPEC_PINS` 的 `known` 字段；`--strict` 可把它们也当红，用于定期复核白名单。
 
 ### 10.5 编译 DTB 必须带 `-@`（这条踩过）
 
@@ -328,7 +338,7 @@ DTB**，所以「本仓与出厂一致」的成立范围必须写清楚。采用
 | `dwc3_0` = host + `extcon`、无 fusb302 | 基线单方 + 官网「USB OTG 接口」 | **是** | OTG 口按 host 用；板上无 Type-C，不存在角色翻转需求 |
 
 最坏后果是**功能缺失，不是硬件损坏**。这也是当前取"跟随 BSP 源码件"而不是
-"按 EVB7 补齐"的理由：后者会让同一个 GPIO 被两个消费者争用（LED 翻转 USB 供电），
+"按 EVB7 补齐"的理由：后者会让同一个 GPIO 被两个消费者争用（LED 翻转触摸屏复位脚），
 是更差的一侧。
 
 复核通道：
@@ -352,3 +362,57 @@ python3 tools/reverify-factory.py 原厂.dtb --board build/board.dtb  # 再加�
 ```bash
 cat /sys/firmware/fdt > /tmp/factory.dtb
 ```
+
+### 10.7 规格书引脚级核对（2026-11-30 新增；这条不依赖基线）
+
+10.3~10.6 的三道门，全部是「本仓 DTB vs 基线 DTB」。基线本身错的话，三道门一起错。
+所以补第四道：**拿定昌官方规格书的接口定义表，直接对 DTB 求值**。
+
+| 项 | 值 |
+|---|---|
+| 依据 | `factory/DC-A588-V04-spec.pdf`（官方 V04，V1.0 / 2024-05-24，22 页）第六章 |
+| 覆盖 | 6.1.1~6.1.26 共 26 个接口 + 6.2「USB 口对外供电说明」的 6 个口 |
+| 工具 | `python3 tools/spec-pins-crosscheck.py build/board.dtb [--verbose] [--json]` |
+| 退出码 | 0 = 无冲突；1 = 有冲突；2 = 解析失败 |
+
+原理图（SCH/PCB）定昌**不公开**，要签 NDA 找商务拿；三个官方渠道的下载区都只有
+规格书/结构图/固件/屏参等 13 项，没有硬件图纸（查证过程记在 `factory/SOURCE.md` 第七节）。
+规格书第六章的逐脚表覆盖全部对外连接器，对 DTS 而言**比原理图更直接**——原理图多的
+只是内部网络（HUB 型号、屏供电跳线拓扑），不影响设备树。
+
+**这一道门抓出 3 处冲突，是前三道门永远看不到的**：
+
+| # | 规格书说 | DTB 实际 | 性质 |
+|---|---|---|---|
+| 1 | GPIO 排针 **IO1 = GPIO3_A0**（6.1.16） | `/mmc@fe2d0000` 的 `sdiom1-pins` 占 A0（SDIO_CLK） | **真实资源冲突**：本仓增强②启用 WiFi 后，IO1 归 SDIO。二者不可兼得 |
+| 2 | **USB1(OTG) VBUS = GPIO1-A4-D**（6.2） | `/pcie@fe180000` 的 `rtl8111-isolate` 占 GPIO1_A4（上拉） | **二义性**：同一根脚两个身份。需实测（翻转 A4 看是 OTG 供电变还是网卡掉链路） |
+| 3 | CAM4 同步 **SYNC1 = GPIO2_C4**（6.1.10） | `/vcc-mipidcphy0-regulator` 占 GPIO2_C4 | 摄像头本项目不用，仅留档 |
+
+另有 1 处**非冲突但要留意**：规格书 ADC1（4pin 口第 1 脚）与 dtsi 的 `adc-keys`
+（音量键，`saradc ch1`）共用同一通道 —— 外部往 ADC1 加电压会误触发音量键。
+
+**顺带把 6.2 表解出来的两件事写进文档**（此前只能靠推理）：
+
+- **4 个 2.0mm-4P 座全部挂在 USB HUB 芯片上**（6.2 表：USB3~USB6「不可控 / HUB / 共用 2.5A」）。
+  这就是「DTS 里 2 组 USB2 控制器，面板上 4 个座」的答案 —— 不需要 4 组控制器，HUB 一扩四。
+  供电常开、软件关不掉，是这块板的既有设计，不是缺陷。
+- **GPIO 排针四根脚的确切编号**（6.1.16）：IO1=`GPIO3_A0`、IO2=`GPIO3_B3`、
+  IO3=`GPIO3_B2`、IO4=`GPIO1_D6`。注意 **IO4 在 1.8V 域**，其余三根 3.3V，
+  接 5V/3.3V 外设前必须确认电平，否则打穿 SoC。
+
+**完全对上的部分**（说明 BSP 在这几处是准的，可以放心）：
+
+| 功能 | 规格书 | DTB |
+|---|---|---|
+| 红外接收 | GPIO3_D5 | `pwm11m3-pins` = GPIO3_D5 ✅ |
+| 触摸 INT | GPIO3_C3 | `gt911 touch-gpio` = GPIO3_C3 ✅ |
+| 触摸 SDA / SCL | GPIO3_D0 / GPIO3_C7 | `i2c5m0-xfer` = GPIO3_D0 / GPIO3_C7 ✅ |
+| 触摸 RST | GPIO3_B7 | `gt911 reset-gpio` = GPIO3_B7 ✅（但与 LED 撞脚，见 TODO-8） |
+| 调试串口 | 串口 2 = `ttyS2` | `&uart2`（本仓增强①）✅ |
+| TTL 串口 | 串口 0 / 3 / 7 = `ttyS0/3/7` | `uart0` / `uart3` / `uart7` ✅ |
+| 背光 PWM | 0–5V 输出 | `pwm14` m0 = GPIO3_C2 ✅ |
+| CAN | CANH/CANL 4pin | `can0` okay ✅（收发器在板上，座子存在）|
+| 4G | 52P mini-PCIe，EC20 / ME909S | `pcie2x1l0` + `usbdrd3_1` ✅ |
+
+> **这一节的意义**：前六节证明"我们和基线一致"，本节证明"规格书和我们一致"。
+> 两条线交叉，才敢说这台机器的接口是对的。任何一条单独成立都不够。

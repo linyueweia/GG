@@ -11,7 +11,10 @@
 #               （注意：只在官方出新版时才发「roceos 载荷」release，不是每次构建都发）
 #   ③ dtb     ：只编板级 DTS 的快验。红了不开整机；
 #               判据与镜像自证同一口径（dts-lint + board-parity-check 80 条
-#               + factory-parity-audit 定昌出厂全树硬红 0 + pin-map-audit 逐脚）。
+#               + factory-parity-audit 定昌出厂全树硬红 0 + pin-map-audit 逐脚
+#               + spec-pins-crosscheck 规格书 V04 引脚级）。
+#               前三道是「本仓 vs 基线」，基线错则一起错；第四道拿官方规格书
+#               第六章直接对 DTB 求值，不依赖基线（2026-11-30 新增）。
 #               审计对象是 a588/factory/rk3588-dc-a588.dtb（定昌 BSP 交付件），
 #               不是 docs-ref/extracted.dts（那是 EVB7 公版，2026-11-29 翻案）。
 #               放行条件：auto / dtb / build 三种入口都跑——task=build 也曾跳过，
@@ -308,6 +311,15 @@ jobs:
           python3 a588/tools/pin-map-audit.py --selftest
           python3 a588/tools/pin-map-audit.py \
               a588/factory/rk3588-dc-a588.dtb /tmp/rk3588-dc-a588.dtb
+
+      - name: 规格书引脚核对（spec-pins-crosscheck：不依赖基线，直接对规格书 V04 求值）
+        # 前三道门都是「本仓 DTB vs 基线 DTB」，基线错则一起错。本步拿定昌官方规格书
+        # V04 第六章的逐脚定义表直接对 DTB 求值，独立发现「规格书说 A、固件里却是 B」。
+        # 已登记的 3 处已知取舍写在脚本 SPEC_PINS 的 known 字段里（IO1/SDIO 抢脚、
+        # GPIO1_A4 二义、CAM4 SYNC1），新增冲突会判红。
+        run: |
+          set -e
+          python3 a588/tools/spec-pins-crosscheck.py /tmp/rk3588-dc-a588.dtb
 
       - name: 上传 DTB（本机可复核，也是整机构建的对照件）
         uses: actions/upload-artifact@v4
