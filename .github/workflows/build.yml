@@ -409,6 +409,9 @@ jobs:
         uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64,arm
+          # 关掉 action 自带的 binfmt 镜像缓存：本仓「零缓存」策略的一部分
+          # （只多花几十秒 pull 30MB 镜像，换来 Actions 缓存列表始终为空）。
+          cache-image: false
 
       - name: Free disk space
         run: |
