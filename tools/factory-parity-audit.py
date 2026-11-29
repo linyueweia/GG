@@ -38,108 +38,27 @@ parse_fdt = _bpc.parse_fdt  # 复用同一解析器（单一口径）
 
 
 # ────────────────────────────── 白名单（差异豁免，逐条写明理由）──────────
-# 这些差异是"已知且有意为之"，不构成硬红；其余任何原厂使能节点的差异都算失败。
-WHITELIST = {
-    # 原厂 Android BSP 的 boot 期占位/由 loader 重写的段
-    "/memory": "内存布局由 U-Boot 探测后重写，DTB 静态值仅 Android 占位",
-    "/chosen": "bootargs/启动参数由 loader 注入，与系统形态无关",
-    "/reserved-memory": "Android carve-out（drm-logo/cma 等），iNextOS 无需对齐",
-    "/rmem": "Android fastboot 维护块占位",
-    "/drmn": "Android DRM 专属占位树",
-    "/display-subsystem/ports": "显示口 route 由屏参决定，本仓保留权威件默认",
-    "/hdmi0-fb": "Android framebuffer 占位节点，Linux 无用",
-    "/hdmi1-fb": "Android framebuffer 占位节点，Linux 无用",
-    "/fb": "Android framebuffer 占位节点，Linux 无用",
-    "/ztl-dt": "厂商 Android 私有信息节点",
-    "/ztl": "厂商 Android 私有信息节点",
-    "/test-power": "Android 电池测试占位（无电池形态）",
-    # ── 权威件（Archive 实机跑通版）有意豁免，逐条依据 ──
-    "/watchdog@feaf0000": "权威件不开硬件看门狗（NAS 避免误重启循环），实机验证",
-    "/vcc3v3-pcie30": "出厂无 GPIO 的命名轨（未被引用）；本仓未启用，电源轨硬线常供（实机验证）",
-    "/fiq-debugger": "本仓串口控制台走 uart2 原生 getty（框架 serial console），不用 fiq debugger",
-    "/spdif-tx0-sound": "音频路由树版本差异（本仓 spdif-tx1/2/5，HDMI 音频走 hdmi0_sound=okay）",
-    "/ethernet@fe1b0000/rx-queues-config": "gmac 双队列性能调优（出厂 2 队列）；本仓 vendor 默认 1 队列，实机千兆正常",
-    "/ethernet@fe1b0000/tx-queues-config": "gmac 双队列性能调优（出厂 2 队列）；本仓 vendor 默认 1 队列，实机千兆正常",
-    "/ethernet@fe1c0000/rx-queues-config": "gmac1 本板未接线（eth1=RTL8111 PCIe），节点差异无实效",
-    "/ethernet@fe1c0000/tx-queues-config": "gmac1 本板未接线（eth1=RTL8111 PCIe），节点差异无实效",
-    "/pwm@fd8b0030": "pwm3 出厂使能（EVB7 模板遗留用途不明）；权威件关闭，实机无功能缺失",
-    "/pinctrl/backlight": "背光 pinctrl 组：宿主节点（LCD 背光）本板无屏不启用",
-    "/pinctrl/hdmi": "hdmirx-det pinctrl 组：宿主差异（hdmirx 本体两边均 okay，不受影响）",
-    "/pinctrl/i2c4": "i2c4m1 组：本仓 i2c4 走 m0（TV 变体外设差异）",
-    "/pinctrl/pwm11": "pwm11m0 组：本仓 pwm11 走 m3（遥控器），复用组不同",
-    "/pinctrl/pwm3": "pwm3m1 组：宿主 pwm3 本仓 disabled（见 /pwm@fd8b0030）",
-    "/pinctrl/uart2": "uart2m0 组：本仓 uart2 由框架 fiq/console 体系接管，组引用不同",
-    "/pinctrl/vga": "vga-hpdin-l 组：TV 变体外设",
-    "/i2c@feac0000/mpu_acc@68": "MPU6050 加速度计（TV 变体配置，NAS 形态无此器件）",
-    "/i2c@feac0000/mpu_gyro@68": "MPU6050 陀螺仪（TV 变体配置，NAS 形态无此器件）",
-    "/i2c@fead0000/gt1x@14": "Goodix 触摸屏（TV 变体配置，本板无屏）",
-    "/dsi@fde20000": "MIPI DSI 主控+panel（TV 变体显示屏，本板无屏）",
-    "/dsi@fde20000/panel@0": "MIPI DSI 主控+panel（TV 变体显示屏，本板无屏）",
-    "/dsi@fde20000/panel@0/display-timings": "MIPI DSI 主控+panel（TV 变体显示屏，本板无屏）",
-    "/dsi@fde20000/panel@0/display-timings/timing0": "MIPI DSI 主控+panel（TV 变体显示屏，本板无屏）",
-    "/dsi@fde20000/panel@0/ports": "MIPI DSI 主控+panel（TV 变体显示屏，本板无屏）",
-    "/dsi@fde20000/panel@0/ports/port@0": "MIPI DSI 主控+panel（TV 变体显示屏，本板无屏）",
-    "/dsi@fde20000/panel@0/ports/port@0/endpoint": "MIPI DSI 主控+panel（TV 变体显示屏，本板无屏）",
-    "/dsi@fde20000/ports/port@0/endpoint@1": "MIPI DSI 端点（本板无屏）",
-    "/dsi@fde20000/ports/port@1": "MIPI DSI 端点（本板无屏）",
-    "/dsi@fde20000/ports/port@1/endpoint": "MIPI DSI 端点（本板无屏）",
-    "/panel-edp0/port": "eDP 屏（本板无屏）",
-    "/panel-edp0/port/endpoint": "eDP 屏（本板无屏）",
-    "/panel-edp1/port": "eDP 屏（本板无屏）",
-    "/panel-edp1/port/endpoint": "eDP 屏（本板无屏）",
-    "/display-subsystem/route/route-dsi0": "Android 开机 logo 路由（DSI 屏，本板无屏）",
-    "/display-subsystem/route/route-hdmi0": "Android 开机 logo 路由；HDMI 显示走 DRM 端口图（hdmi0 okay），route 仅控 logo 通道，权威件实机验证",
-    "/ramoops@110000": "Android pstore 占位（依赖出厂 reserved-memory 布局，loader 重写）",
-    "/firmware/optee": "Android TEE 依赖（本仓启动链 BL31-only，无 opteed）",
-    "/cspmu@fd10c000": "coresight 调试子系统（Android BSP 树特有）",
-    "/debug@fd104000": "coresight 调试子系统（Android BSP 树特有）",
-    "/mark_gpio": "厂商 Android 调试标记节点",
-    "/hdmiphy@fed60000/clk-port": "vendor 树节点结构差异（phy 时钟端口，树代不同）",
-    "/hdmiphy@fed70000/clk-port": "vendor 树节点结构差异（phy 时钟端口，树代不同）",
-}
+# 原则：白名单只装「语义确实不同、但影响可接受」的差异；凡是能靠归一化
+# （phandle → 节点路径）消掉的，一律不进这个口袋。
+#
+# 2026-11-29 换基线（yifengyou @ 6990a20）后重新核对：本仓 DTS 与该基线**同源**
+# （同一棵定昌 BSP 树），已不存在「Android 专属节点」「树版本差异」这类豁免需求。
+# 实测把节点级、前缀级白名单全清空后跑一遍，硬红 0 / 仅原厂 0 / 仅本仓 0，
+# 属性差异只剩下面 2 条（都是本仓声明的增强项）。所以两处都留空 ——
+# 留着旧条目只会掩盖将来真正出现的问题。
+WHITELIST = {}
 
 # 属性级白名单：原厂使能节点里允许不同的具体属性（path, prop）→ 理由
 PROP_WHITELIST = {
-    ("/", "phandle"): "根节点 phandle 为编译产物",
-    ("/", "model"): "原厂 model 沿用 EVB7 模板串（'Firefly roc-rk3399-pc PLUS'），本仓为真实板名",
-    ("/", "compatible"): "原厂 = rk3588-evb7-lp4-v10 模板值；本仓 dcztl,dc-a588 为板级实名",
-    ("/", "serial-number"): "出厂整机序列号（OTP），不可复制",
     ("/ethernet@fe1b0000/mdio/phy@1", "eee-broken-1000t"):
-        "本仓主动关闭 1000T 的 EEE。出厂 Android 树未做（其 bootloader/kernel 组合不同），"
-        "而 vendor 6.1 的 stmmac 恒以 rx_clk_runs_in_lpi=0 调 phy_init_eee ⇒ LPI 期间"
-        "停 xMII RX 时钟 ⇒ 唤醒竞争失败即静默丢帧（carrier 仍 up、协商仍 1000M、"
-        "错误计数不涨）。H88K 同 PHY 同内核实机定案；内核树另有 13 个 DTS 同写法。",
+        "本仓增强 ③：主动关闭 1000T 的 EEE。基线无此属性，而 vendor 6.1 的 stmmac 恒以 "
+        "rx_clk_runs_in_lpi=0 调 phy_init_eee ⇒ clk_stop_enable=1 ⇒ LPI 期间停 xMII RX "
+        "时钟 ⇒ 唤醒竞争失败即静默丢帧（carrier 仍 up、协商仍 1000M、错误计数不涨）。"
+        "H88K 同 PHY 同内核实机定案；内核树另有 13 个 DTS 同写法。",
 }
 
 # 前缀级属性豁免：(节点前缀, 属性名或 None=任意属性) → 理由
-PROP_PREFIX_WHITELIST = {
-    ("/aliases", None): "本仓比原厂多/少个别别名（框架树版本差异），mmc 三序号已由判据锁定",
-    ("/arm-pmu", "interrupt-affinity"): "Armbian vendor 树 CPU 拓扑写法更新（8 核仿射表）",
-    ("/backlight", None): "LCD 背光（本板无屏，权威件不含，树版本/模板差异）",
-    ("/clock-controller@fd7c0000", None): "CRU 时钟分配树版本差异（Armbian rkr5.1 比出厂 Android 多配时钟）",
-    ("/cluster0-opp-table", None): "CPU OPP 表树版本差异（Armbian 6.1 rkr5.1 更新调频域）",
-    ("/cluster1-opp-table", None): "CPU OPP 表树版本差异",
-    ("/cluster2-opp-table", None): "CPU OPP 表树版本差异",
-    ("/dmc-opp-table", None): "DMC OPP 表树版本差异",
-    ("/gpu-opp-table", None): "GPU OPP 表树版本差异",
-    ("/npu-opp-table", None): "NPU OPP 表树版本差异",
-    ("/venc-opp-table", None): "VENC OPP 表树版本差异",
-    ("/vop-opp-table", None): "VOP OPP 表树版本差异",
-    ("/ethernet@fe1b0000", "local-mac-address"): "出厂烧录 MAC（U-Boot 运行时注入）",
-    ("/ethernet@fe1c0000", None): "gmac1 本板未接线",
-    ("/thermal-zones", None): "温控参数树版本差异",
-    ("/tsadc@fec00000", None): "温控参数树版本差异",
-    ("/usb@fc8c0000", None): "USB 控制器写法树版本差异（Armbian rkr5.1 dwc3 更新）",
-    ("/usb@fc880000", None): "USB 控制器写法树版本差异",
-    ("/usb@fc840000", None): "USB 控制器写法树版本差异",
-    ("/usbhost3_0", None): "dwc3 quirk 树版本差异（Armbian 增加 parkmode-disable 稳定性修正）",
-    ("/usbdrd3_0", None): "dwc3 quirk 树版本差异",
-    ("/vop@fdd90000", None): "VOP 显示控制器树版本差异（时钟表/OPP 引用）",
-    ("/vdpu@fdb50400", None): "编解码树版本差异（disable-auto-freq 为新树属性）",
-    ("/vcc3v3-lcd0-n", None): "MIPI LCD 电源（本板无屏，节点无实效）",
-    ("/wireless-wlan", "pinctrl-0"): "本仓 bring-up 增补 wifi_enable_h（sdio_pwrseq 复用组，同 GPIO0_C4 脚）",
-    ("/wireless-bluetooth", None): "蓝牙 pinctrl 引用同组不同 phandle / 树版本差异",
-}
+PROP_PREFIX_WHITELIST = {}
 
 
 # 引用类属性：首 cell 是 phandle 才做引用解析；其余属性一律按原始字节比。
@@ -265,6 +184,10 @@ def audit(factory, ours):
     hard_fails, bringups, prop_diffs, only_f, only_o, wl_hits = [], [], [], [], [], []
 
     for p in all_paths:
+        # /__symbols__ 是 dtc -@ 生成的 label 索引，不是硬件节点；它的成员只随
+        # 「本仓多/少一个 label」变化，由 bring-up / 仅本仓两项已经覆盖，这里跳过。
+        if p == "/__symbols__":
+            continue
         fs, os_ = status_of(fnodes, p), status_of(onodes, p)
         in_f, in_o = p in fnodes, p in onodes
 

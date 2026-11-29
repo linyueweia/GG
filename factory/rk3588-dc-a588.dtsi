@@ -192,6 +192,16 @@
 		regulator-max-microvolt = <5000000>;
 		vin-supply = <&vcc5v0_usbdcin>;
 	};
+
+	vcc_3v3_sd_s0: vcc-3v3-sd-s0 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_3v3_sd_s0";
+		enable-active-high;
+		pinctrl-names = "default";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vcc_3v3_s3>;
+	};
 };
 
 &av1d_mmu {
@@ -377,8 +387,11 @@
 	cap-sd-highspeed;
 	disable-wp;
 	sd-uhs-sdr104;
+	vmmc-supply = <&vcc_3v3_sd_s0>;
 	vqmmc-supply = <&vccio_sd_s0>;
-	status = "disabled";
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdmmc_bus4 &sdmmc_clk &sdmmc_cmd &sdmmc_det>;
+	status = "okay";
 };
 
 &tsadc {
@@ -434,6 +447,7 @@
 };
 
 &usbdp_phy0 {
+	rockchip,dp-lane-mux = <2 3>;
 	status = "okay";
 };
 
@@ -446,6 +460,7 @@
 };
 
 &usbdp_phy1 {
+	rockchip,dp-lane-mux = <2 3>;
 	status = "okay";
 };
 
@@ -462,7 +477,8 @@
 };
 
 &usbdrd_dwc3_0 {
-	dr_mode = "otg";
+	dr_mode = "host";
+	extcon = <&u2phy0>;
 	status = "okay";
 };
 
@@ -471,6 +487,7 @@
 };
 
 &usbhost_dwc3_0 {
+	dr_mode = "host";
 	status = "okay";
 };
 
@@ -479,6 +496,7 @@
 };
 
 &usbdrd_dwc3_1 {
+	dr_mode = "host";
 	status = "okay";
 };
 
@@ -518,4 +536,3 @@
 	rockchip,plane-mask = <(1 << ROCKCHIP_VOP2_CLUSTER3 | 1 << ROCKCHIP_VOP2_ESMART3)>;
 	rockchip,primary-plane = <ROCKCHIP_VOP2_ESMART3>;
 };
-

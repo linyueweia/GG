@@ -1,85 +1,65 @@
-# factory —— 出厂设备树参考基线（**来源未证实，待原厂固件复核**）
+# factory —— 出厂设备树参考基线
 
-来源：`github.com/linyueweia/DC-A588` → `armbian-conf/dc-a588-bsp-dts/`
-（目录名自称 "bsp-dts"，板型 `model = "DCZTL DC A588"`）。
+**来源**：`yifengyou/dc-a588-kernel-6.1.115` @ `6990a20`（`arch/arm64/boot/dts/rockchip/`）
+完整坐标、提交说明、SHA-256、复现命令见 [`SOURCE.md`](SOURCE.md)。
 
-> ⚠️ **重要：本目录不是从定昌原厂固件里提取的。**
->
-> 它是第三方仓库中的一份存档件。我们**没有**来自原厂 Android 12 / Ubuntu / DB12
-> 固件镜像的 DTB，因此无法证明这三件套与出厂形态逐字节相同。
-> 当前的定位是：**在所有可获得的材料里，与 DM 系列硬件最贴近的一份参考**，
-> 不是"权威真值"。拿到原厂固件 dump 之后必须复核，复核方法见文末第五节。
+**一句话定位**：这是目前能拿到的、最接近定昌出厂形态的板级 DTS —— 它来自一棵完整的定昌 BSP 内核树，
+而不是某人为跑 Armbian 改出来的片段。但它**依然不是从固件镜像里提取的**（作者自述 "dts from qq group"），
+所以它是"设计版真值"，不是"flash 里那一份"。
 
-| 文件 | 大小 | SHA-256 |
+## 一、文件
+
+| 文件 | 字节 / 行 | 说明 |
 |---|---|---|
-| `rk3588-dc-a588.dts` | 22,303 B / 997 行 | `ccfdd09f7f1dd3b7d2c5fb7e5d70c602f908c7555f174395c84df39cf9bed7d2` |
-| `rk3588-dc-a588.dtsi` | 8,523 B / 521 行 | `b7fca008c970ea1484e354e2b09b5e70f96519c442ea96469ded9ee66dc05103` |
-| `rk3588-dc-a588.dtb` | 275,002 B / 1,536 节点 | `c9e09906e3ddf9338df840d45211a1314838f5b7fad5e243558029f04b0ce89f` |
+| `rk3588-dc-a588.dts` | 20,554 / 887 | 板级主文件，`model = "DCZTL DC A588"` |
+| `rk3588-dc-a588.dtsi` | 9,028 / 538 | 板级公共段（电源轨、pinctrl、USB、SD） |
+| `rk3588-dc-a588.dtb` | 276,752 / 1,536 节点 | 由上面两份重编（`dtc -@`），供审计对照 |
+| `SHA256SUMS` | — | 三件的校验和，`sha256sum -c` 可直接验 |
 
-## 一、"同源自证"只证明了一件事
+## 二、与上一版基线的差异（结论翻案表）
 
-三件套放进 vendor 6.1 上游树重编：
-`cpp -nostdinc -I include -I arch/arm64/boot/dts/rockchip -undef -D__DTS__ -x assembler-with-cpp`
-→ `dtc -@ -I dts -O dtb` → 275,106 B / 1,537 节点，与交付 `.dtb` 全树语义审计
-**属性差异 0**（多出的 1 个节点是 `-@` 生成的 `__symbols__`）。
+上一版取自 `linyueweia/DC-A588` 的 `armbian-conf/dc-a588-bsp-dts/`。两版在关键节点上**不一致**，
+以本版为准的理由见 `SOURCE.md` 第三节。逐项：
 
-**这证明的是 `.dts` 与 `.dtb` 是同一份东西（互为源码与产物），不证明它们的来源是原厂。**
-两份文件可以一起错。这一点不能混淆。
-
-## 二、置信度分级（哪些结论根本不靠这份文件）
-
-| 结论 | 独立证据 | 依赖本目录 | 风险等级 |
+| 项 | 上一版（已弃用） | **本版（当前基线）** | 影响 |
 |---|---|---|---|
-| 风扇接口**只有电源、无 GPIO 控制** | 规格书 V04 PDF 接口定义只有 VCC/GND 脚 | 否 | 低 |
-| 板载 WiFi 走 **SDIO** 而非 PCIe | 三个 PCIe 控制器已被 mini-PCIe 座 / RTL8111 / `#if 0` 占满，无第三条通道 | 否 | 低 |
-| 网口 **RGMII 引脚映射** | 与本件、EVB7 三方一致；且 EEE 修复已在实机网络栈验证 | 否 | 低 |
-| SYS LED = **GPIO4_B0 / ACTIVE_LOW / timer** | 无 | **完全是** | **中** |
-| 电源轨 `vcc5v0-host` / `vcc-3v8-4g` / `vcc3v3-pcie` / `vcc-3v3-sd-s0` **不存在** | 无 | **完全是** | **中** |
-| `vepu` / `rng` 保持 `disabled` | 无 | **完全是** | 低（使能与否只影响功能可用性） |
-| `aliases` mmc 序号 0/1/2 | 无 | **完全是** | 低（有 udev/by-path 兜底） |
+| SYS LED | `&gpio4 RK_PB0` / `timer` / ACTIVE_LOW | **`&gpio3 RK_PB7` / `heartbeat`** / ACTIVE_HIGH（在 dtsi 的 `leds` 节点） | GPIO4_B0 在本版是 `vcc5v0-host` 使能脚，同脚复用会让 USB 5V 随 LED 翻转 |
+| `vcc-3v8-4g`（4G 模组 3.8V） | 节点不存在 | **存在**（GPIO3_B4 使能，boot-on + always-on） | 不建＝mini-PCIe 位 4G 模组不上电 |
+| `vcc5v0-host`（USB 5V） | 节点不存在 | **存在**（GPIO4_B0 使能） | 不建＝4 个 USB Host 口无 5V |
+| Type-C `fusb302@22` | 有（i2c6，含 usb-c-connector、DP altmode） | **没有**——原厂整棵树无此芯片 | 保留＝i2c6 上 probe 一个不存在的器件，超时并拖慢启动 |
+| `usbdrd_dwc3_0` | `dr_mode = "otg"` + role-switch | **`dr_mode = "host"` + `extcon = <&u2phy0>`** | OTG 口原厂按 host 用，靠 u2phy 做角色检测 |
+| `hdptxphy_hdmi0/1` | 写作 `&hdptxphy0/1`（PCIe/SATA 模式） | **`&hdptxphy_hdmi0/1` 均 okay**（HDMI 模式） | PHY 归 HDMI；SATA0 走 `combphy0_ps`，两者不冲突 |
+| `rng`（TRNG） | 删除 | **okay** | 原厂使能，删除会让 `hw_random` 退化到软件熵池 |
+| `vepu` | disabled | disabled | 两边一致（编码走 `rkvenc0/1`） |
+| `aliases` mmc | 0/1/2 三条 | **0/1 两条**（无 `mmc2`） | 有 udev by-path 兜底，影响低 |
 
-**为什么 LED 与电源轨两项绑在一起**：本件里 `GPIO4_B0` 被用作 `/leds/work`，同时
-**没有** `vcc5v0-host` 节点；而 EVB7 公版里同一脚是 `vcc5v0-host` 的 USB 5V 使能。
-两者互斥、但本件内部自洽 —— 这至少说明写这份 DTS 的人是在这块板子上真做过事的，
-不是照抄公版。**这仍是旁证，不是原厂证明。**
+## 三、本仓相对本基线的增强（只有 3 处）
 
-**最坏后果评估**：即使本件整个是错的，后果是「LED 不亮 / 某个 5V 轨不上电 /
-编码器不可用」这类功能缺失，**不会损坏硬件**；而按 EVB7 补上那 5 条 regulator 的
-后果是同一 GPIO 被两个消费者争用（LED 以 timer 翻转 USB 供电），是更差的一侧。
-所以当前取的是**风险更低的一侧**，不是"证据更足的一侧"。
+全部集中在 `../patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dts` 文件末尾的
+「本仓增强段」，每条都写了 *原厂状态 / 补的依据 / 失效后果*：
 
-## 三、使用规则
+1. `&uart2` okay（引脚组保持原厂 `uart2m0`）—— 框架 serial console 需要
+2. `&sdio` + `sdio-pwrseq` —— 板载 WiFi，原厂 `disabled` 且无该节点
+3. `&rgmii_phy { eee-broken-1000t; }` —— RTL8211F + stmmac 的静默丢包
 
-1. CI 与本地审计一律用本目录的 `.dtb` 作为对照件，不用
-   `../docs-ref/extracted.dts`（那是 EVB7 公版，`model = "Firefly roc-rk3399-pc PLUS"`，
-   见 `../README.md` 第十节）。
-2. **本目录只读**：任何"与参考件不一致"的改动都发生在
-   `../patch/kernel/rk35xx-vendor-6.1/dt/`，不在这里改。
-3. 换件 = 换基线，必须同步更新本文件 SHA-256、在提交信息里写清来由，
-   并重跑 `factory-parity-audit.py` + `pin-map-audit.py` + `board-parity-check.py`。
+**除此之外，本仓 DTS 与本目录的 `.dts` / `.dtsi` 逐字节相同。** 这不是"差不多"，是 `cmp` 无差异。
 
-## 四、拿到原厂固件后，怎么提取 DTB
+## 四、使用规则
 
-不用解包工具，直接在镜像里按 FDT 魔数 `0xD00DFEED` 扫：
+1. 审计一律用本目录 `.dtb` 作对照件，不用 `../docs-ref/extracted.dts`
+   （那是 EVB7 公版，`model = "Firefly roc-rk3399-pc PLUS"`，节点路径可参考，配置不可参考）。
+2. **本目录只读**。任何"与基线不一致"的改动都发生在 `../patch/.../dt/`，不在这里改。
+3. 换件 = 换基线，必须同时：改 `SOURCE.md` 坐标 → 重算 `SHA256SUMS` → 更新本文件第二节翻案表
+   → 重跑 `factory-parity-audit.py` / `pin-map-audit.py` / `board-parity-check.py`。
+4. 基线错时的修法：**先改 `factory/`，再改 `patch/`**，禁止拿 `patch/` 去迁就错基线。
 
-```bash
-python3 extract-dtb.py 原厂固件.img --list        # 先看有几份
-python3 extract-dtb.py 原厂固件.img -o out --grep a588
-```
-
-`extract-dtb.py` 支持 `update.img`(RKAF) / Android `boot.img` / rootfs 镜像 /
-整卡镜像，也能解 gzip 内嵌的 `.dtb.gz`。板子能启动时更快：
+## 五、拿到原厂固件后怎么复核
 
 ```bash
-cat /sys/firmware/fdt > /tmp/factory.dtb        # Linux 侧运行中的那一份
+cat /sys/firmware/fdt > /tmp/factory.dtb       # 板子能启动时最快
+python3 ../tools/reverify-factory.py /tmp/factory.dtb
 ```
 
-## 五、复核：一条命令判断哪些结论要翻案
-
-```bash
-python3 ../tools/reverify-factory.py /path/to/原厂.dtb
-```
-
-输出会给出：新件 `model` 与节点数、与本仓 DTB 的硬红/仅出厂/仅本仓、
-与**当前基线**在关键节点上的逐项差异（LED / 电源轨 / vepu·rng / pinctrl），
-以及「哪几条判据需要改、改成什么」。差值为 0 则本目录可升格为已证实的出厂真值。
+输出给出：真件的 `model` / 节点数 / 指纹，与本仓 DTB 的硬红·仅出厂·仅本仓，
+以及与**当前基线**在 LED、电源轨、`vepu`/`rng`、mmc 序号上的逐项对照。
+差异为 0 ⇒ 删掉本文件开头那句"不是从固件提取"，本目录升格为已证实真值。

@@ -9,11 +9,34 @@
 #include "rk3588.dtsi"
 #include "rk3588-dc-a588.dtsi"
 #include "rk3588-rk806-single.dtsi"
+#include "rk3588-linux.dtsi"
 
 / {
-        model = "DCZTL DC A588";
-        compatible = "dcztl,dc-a588", "rockchip,rk3588";	
-	
+	model = "DCZTL DC A588";
+	compatible = "dcztl,dc-a588", "rockchip,rk3588";
+
+	aliases {
+		mmc0 = &sdhci;
+		mmc1 = &sdmmc;
+	};
+
+	chosen {
+		bootargs = "earlycon=uart8250,mmio32,0xfeb50000 console=ttyFIQ0 irqchip.gicv3_pseudo_nmi=0 root=PARTUUID=614e0000-0000 rw rootwait";
+	};
+
+	fiq_debugger: fiq-debugger {
+		compatible = "rockchip,fiq-debugger";
+		rockchip,serial-id = <2>;
+		rockchip,wake-irq = <0>;
+		/* If enable uart uses irq instead of fiq */
+		rockchip,irq-mode-enable = <1>;
+		rockchip,baudrate = <1500000>;  /* Only 115200 and 1500000 */
+		interrupts = <GIC_SPI 423 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&uart2m0_xfer>;
+		status = "okay";
+	};
+
 	/* If hdmirx node is disabled, delete the reserved-memory node here. */
 	reserved-memory {
 		#address-cells = <2>;
@@ -164,19 +187,22 @@
 		pinctrl-0 = <&hp_det>;
 		io-channels = <&saradc 3>;
 	};
-/*
-	vbus5v0_typec: vbus5v0-typec {
-		compatible = "regulator-fixed";
-		regulator-name = "vbus5v0_typec";
-		regulator-min-microvolt = <5000000>;
-		regulator-max-microvolt = <5000000>;
-		enable-active-high;
-		gpio = <&gpio4 RK_PD0 GPIO_ACTIVE_HIGH>;
-		vin-supply = <&vcc5v0_usb>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&typec5v_pwren>;
+
+	vcc_3v8_4g: vcc-3v8-4g {
+    		compatible = "regulator-fixed";
+    		regulator-name = "vcc-3v8-4g";
+    		regulator-min-microvolt = <3800000>;
+    		regulator-max-microvolt = <3800000>;
+    		regulator-boot-on;
+    		regulator-always-on;
+    		gpio = <&gpio3 RK_PB4 GPIO_ACTIVE_HIGH>;
+    		startup-delay-us = <150000>; 
+    		enable-active-high;
+    		pinctrl-names = "default";
+    		pinctrl-0 = <&vcc_4g_en>;
+    		regulator-enable-ramp-delay = <500>;
+    		regulator-ramp-delay = <10000>;  
 	};
-*/
 
         vcc_1v1_nldo_s3: vcc-1v1-nldo-s3 {
                 compatible = "regulator-fixed";
@@ -208,7 +234,7 @@
 		vin-supply = <&vcc12v_dcin>;
 	};
 */
-/*
+
 	vcc5v0_host: vcc5v0-host {
 		compatible = "regulator-fixed";
 		regulator-name = "vcc5v0_host";
@@ -222,7 +248,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&vcc5v0_host_en>;
 	};
-*/
+
 	vcc_mipicsi0: vcc-mipicsi0-regulator {
 		compatible = "regulator-fixed";
 		gpio = <&gpio1 RK_PB1 GPIO_ACTIVE_HIGH>;
@@ -278,7 +304,6 @@
 &i2c5{
 	status = "disabled";
 
-	
 	gt911:ts@14 {
 		compatible = "goodix,gt9xx";
 		reg = <0x14>;
@@ -518,72 +543,6 @@
 &i2c6 {
 	status = "okay";
 
-	usbc0: fusb302@22 {
-		compatible = "fcs,fusb302";
-		reg = <0x22>;
-		interrupt-parent = <&gpio0>;
-		interrupts = <RK_PD3 IRQ_TYPE_LEVEL_LOW>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&usbc0_int>;
-//		vbus-supply = <&vbus5v0_typec>;
-		status = "okay";
-
-		ports {
-			#address-cells = <1>;
-			#size-cells = <0>;
-
-			port@0 {
-				reg = <0>;
-				usbc0_role_sw: endpoint@0 {
-					remote-endpoint = <&dwc3_0_role_switch>;
-				};
-			};
-		};
-
-		usb_con: connector {
-			compatible = "usb-c-connector";
-			label = "USB-C";
-			data-role = "dual";
-			power-role = "dual";
-			try-power-role = "sink";
-			op-sink-microwatt = <1000000>;
-			sink-pdos =
-				<PDO_FIXED(5000, 1000, PDO_FIXED_USB_COMM)>;
-			source-pdos =
-				<PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)>;
-
-			altmodes {
-				#address-cells = <1>;
-				#size-cells = <0>;
-
-				altmode@0 {
-					reg = <0>;
-					svid = <0xff01>;
-					vdo = <0xffffffff>;
-				};
-			};
-
-			ports {
-				#address-cells = <1>;
-				#size-cells = <0>;
-
-				port@0 {
-					reg = <0>;
-					usbc0_orien_sw: endpoint {
-						remote-endpoint = <&usbdp_phy0_orientation_switch>;
-					};
-				};
-
-				port@1 {
-					reg = <1>;
-					dp_altmode_mux: endpoint {
-						remote-endpoint = <&usbdp_phy0_dp_altmode_mux>;
-					};
-				};
-			};
-		};
-	};
-
 	hym8563: hym8563@51 {
 		compatible = "haoyu,hym8563";
 		reg = <0x51>;
@@ -594,12 +553,6 @@
 		pinctrl-0 = <&hym8563_int>;
 		interrupt-parent = <&gpio0>;
 		interrupts = <RK_PB0 IRQ_TYPE_LEVEL_LOW>;
-/*
-                pinctrl-names = "default";
-                pinctrl-0 = <&hym8563_int>;
-                interrupt-parent = <&gpio0>;
-                interrupts = <RK_PD4 IRQ_TYPE_LEVEL_LOW>;
-*/
 		wakeup-source;
 	};
 };
@@ -721,22 +674,17 @@
 				<3 RK_PB7 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
-/*
+
+    	4g {
+        	vcc_4g_en: vcc-4g-en {
+            		rockchip,pins = <3 RK_PB4 RK_FUNC_GPIO &pcfg_pull_none>;
+        	};
+    	};
+
 	usb {
 		vcc5v0_host_en: vcc5v0-host-en {
 			rockchip,pins = <4 RK_PB0 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
-	};
-*/
-	usb-typec {
-		usbc0_int: usbc0-int {
-			rockchip,pins = <0 RK_PD3 RK_FUNC_GPIO &pcfg_pull_up>;
-		};
-/*
-		typec5v_pwren: typec5v-pwren {
-			rockchip,pins = <4 RK_PD0 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-*/
 	};
 
 	wireless-bluetooth {
@@ -886,14 +834,18 @@
 	};
 };
 
+&rng {
+	status = "okay";
+};
+
 &sata0 {
 	status = "okay";
 };
 
 &u2phy0_otg {
-	rockchip,typec-vbus-det;
+	phy-supply = <&vcc5v0_host>;
 };
-/*
+
 &u2phy1_otg {
 	phy-supply = <&vcc5v0_host>;
 };
@@ -905,17 +857,6 @@
 &u2phy3_host {
 	phy-supply = <&vcc5v0_host>;
 };
-*/
-&sdmmc {
-	status = "okay";
-};
-
-&leds {
-  work_led: work {
-   gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_LOW>;
-   linux,default-trigger = "timer";
-  };
- };
 
 &can0{
 	status = "okay";
@@ -927,17 +868,12 @@
         pinctrl-0 = <&uart0m2_xfer>;
 };
 
-&uart2 {
-        status = "okay";
-        pinctrl-names = "default";
-        pinctrl-0 = <&uart2m1_xfer>;
-};
-
 &uart3 {
         status = "okay";
         pinctrl-names = "default";
         pinctrl-0 = <&uart3m1_xfer>;
 };
+
 &uart7 {
         status = "okay";
         pinctrl-names = "default";
@@ -948,50 +884,4 @@
 	status = "okay";
 	pinctrl-names = "default";
 	pinctrl-0 = <&uart8m1_xfer &uart8m1_ctsn>;
-};
-
-&usbdp_phy0 {
-	orientation-switch;
-	svid = <0xff01>;
-	sbu1-dc-gpios = <&gpio4 RK_PA6 GPIO_ACTIVE_HIGH>;
-	sbu2-dc-gpios = <&gpio4 RK_PA7 GPIO_ACTIVE_HIGH>;
-
-	port {
-		#address-cells = <1>;
-		#size-cells = <0>;
-		usbdp_phy0_orientation_switch: endpoint@0 {
-			reg = <0>;
-			remote-endpoint = <&usbc0_orien_sw>;
-		};
-
-		usbdp_phy0_dp_altmode_mux: endpoint@1 {
-			reg = <1>;
-			remote-endpoint = <&dp_altmode_mux>;
-		};
-	};
-};
-
-&usbdp_phy1 {
-	rockchip,dp-lane-mux = <2 3>;
-};
-
-&usbdrd_dwc3_0 {
-	dr_mode = "otg";
-	usb-role-switch;
-	port {
-		#address-cells = <1>;
-		#size-cells = <0>;
-		dwc3_0_role_switch: endpoint@0 {
-			reg = <0>;
-			remote-endpoint = <&usbc0_role_sw>;
-		};
-	};
-};
-
-&usbhost3_0 {
-	status = "okay";
-};
-
-&usbhost_dwc3_0 {
-	status = "okay";
 };

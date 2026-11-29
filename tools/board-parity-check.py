@@ -337,7 +337,7 @@ FAN = "/fan-regulator"                          # 风扇 5V：GPIO4_A5 高有效
 V38 = "/vcc-3v8-4g"                             # 4G/USB3 3.8V：GPIO3_B4 低有效
 V5H = "/vcc5v0-host"                            # USB host 5V：GPIO4_B0 高有效
 V33P = "/vcc3v3-pcie"                           # mini PCIe 3.3V：GPIO2_B4 高有效
-V33SD = "/vcc-3v3-sd-s0-regulator"              # TF 3.3V（无 GPIO，PMIC 直供）
+V33SD = "/vcc-3v3-sd-s0"                        # TF 3.3V（无 GPIO，VCC3V3_S3 供电）
 USB2_NODES = ("/usb@fc800000", "/usb@fc840000", "/usb@fc880000", "/usb@fc8c0000")
 IP_BLOCKS = (
     "/vdpu@fdb50400",
@@ -346,7 +346,8 @@ IP_BLOCKS = (
     "/iep@fdbb0000", "/jpegd@fdb90000", "/mpp-srv",
 )
 # 出厂 DTB 里显式 disabled 的 IP 块：本仓必须保持 disabled（不得擅自使能）
-IP_OFF = ("/vepu@fdb50000", "/rng@fe378000")
+IP_OFF = ("/vepu@fdb50000",)          # vepu 与 rkvenc 功能重叠，编码走 rkvenc-core
+IP_TRNG = "/rng@fe378000"             # 出厂原值 okay（硬件 TRNG）
 
 GPIO1 = "/pinctrl/gpio@fec20000"
 GPIO2 = "/pinctrl/gpio@fec30000"
@@ -356,9 +357,12 @@ GPIO4 = "/pinctrl/gpio@fec50000"
 GROUPS = [
     ("(2b) SoC IP 块 / mpp-srv 必须使能（缺任一 → 硬解/编码不可用）", [
         ("%s okay" % p, r_status(p)) for p in IP_BLOCKS
+    ] + [
+        ("rng 硬件 TRNG okay（定昌出厂 DTB 原值；关掉会让 hw_random 退到软件熵池）",
+         r_status(IP_TRNG)),
     ]),
-    ("(2b-) 出厂原值即为 disabled 的两块：不得擅自使能"
-     "（vepu 与 rkvenc 功能重叠、rng 走 ARMv8 RNDR，开着只会白占资源）", [
+    ("(2b-) 出厂原值即为 disabled：不得擅自使能"
+     "（vepu 与 rkvenc 功能重叠，开着只会白占资源）", [
         ("%s 必须 disabled（定昌出厂 DTB 原值）" % p, r_status(p, "disabled"))
         for p in IP_OFF
     ]),
@@ -441,12 +445,19 @@ GROUPS = [
         ("aliases mmc0=eMMC（出厂序号，rootfs mmcblk0 稳定）",
          r_str(ALIASES, "mmc0", EMMC)),
         ("aliases mmc1=TF（出厂序号）", r_str(ALIASES, "mmc1", TF)),
-        ("aliases mmc2=WiFi SDIO（出厂序号）", r_str(ALIASES, "mmc2", SDIO)),
+        # 注意：mmc2 不写在本仓 dts 里，它由内核树的 rk3588-linux.dtsi 提供
+        # （`mmc2 = &sdio;`）——判据对着**编译产物**写，不能照 dts 文本写。
+        ("aliases mmc2=WiFi SDIO（内核树 rk3588-linux.dtsi 提供，出厂序号）",
+         r_str(ALIASES, "mmc2", SDIO)),
     ]),
     ("(2f) USB 全家：USB2 host ×2 组 + USB3 drd/host glue", [
         ("usbdrd3_0 glue okay", r_status("/usbdrd3_0")),
         ("usbdrd_dwc3_0 okay（Type-C OTG）", r_status("/usbdrd3_0/usb@fc000000")),
-        ("usbdrd_dwc3_0 dr_mode=otg", r_str("/usbdrd3_0/usb@fc000000", "dr_mode", "otg")),
+        ("usbdrd_dwc3_0 dr_mode=host（Type-C 口出厂按 host 用，角色靠 u2phy0 检测）",
+         r_str("/usbdrd3_0/usb@fc000000", "dr_mode", "host")),
+        ("usbdrd_dwc3_0 带 extcon（接 u2phy0，出厂原值；去掉则角色不再跟随 PHY）",
+         r_has("/usbdrd3_0/usb@fc000000", "extcon",
+               "定昌出厂 dtsi：extcon = <&u2phy0>")),
         ("usbhost3_0 glue okay（USB3.0 外置座子，多盘扩展主通道）",
          r_status("/usbhost3_0")),
         ("usbhost_dwc3_0 okay", r_status("/usbhost3_0/usb@fcd00000")),
@@ -461,34 +472,43 @@ GROUPS = [
         ("rk806 无主线裸名 system-power-controller（误加不会被 vendor 6.1 识别）",
          r_not_has(PMIC, "system-power-controller", "A588 出厂 DTB 无此属性")),
     ]),
-    ("(2i) 板载 SYS LED = GPIO4_B0 低有效 + timer（定昌出厂 DTB /leds/work 真值；"
-     "GPIO3_B7/heartbeat 是 Rockchip EVB7 参考板的口径，抄过来会点错脚且不亮）", [
+    ("(2i) 板载 SYS LED = GPIO3_B7 高有效 + heartbeat（定昌 BSP dtsi /leds/work 原值；"
+     "GPIO4_B0 在本板上是 vcc5v0-host 的使能脚，拿来点灯会让 USB 5V 随 LED 翻转）", [
         ("/leds 节点存在且 compatible=gpio-leds", r_has("/leds", "compatible")),
-        ("work_led 引脚 = <&gpio4 PB0 ACTIVE_LOW>（出厂原值）",
-         r_gpio(LEDS, "gpios", GPIO4, 8, 1)),
-        ("work_led 默认触发器 = timer（出厂原值，非 heartbeat）",
-         r_str(LEDS, "linux,default-trigger", "timer")),
-        ("work_led 绝不可指向 GPIO3_B7（那是 EVB7 参考板 LED，A588 上另有用途）",
-         r_gpio_not(LEDS, "gpios", GPIO3,
-                    "GPIO3_B7 属 EVB7 参考板 LED 口径，A588 出厂 LED 在 GPIO4_B0")),
+        ("work_led 引脚 = <&gpio3 PB7 ACTIVE_HIGH>（出厂原值）",
+         r_gpio(LEDS, "gpios", GPIO3, 15, 0)),
+        ("work_led 默认触发器 = heartbeat（出厂原值）",
+         r_str(LEDS, "linux,default-trigger", "heartbeat")),
+        ("work_led 绝不可指向 GPIO4_B0（那是 vcc5v0-host 的 5V 使能，同脚会抢供电）",
+         r_gpio_not(LEDS, "gpios", GPIO4,
+                    "GPIO4_B0 在定昌出厂件里是 vcc5v0-host 使能脚，不是 LED")),
     ]),
-    ("(2j) 负载开关反向断言：出厂 DTS 无 fan / 3v8-4g / 5v0-host / 3v3-pcie / "
-     "3v3-sd-s0 这几条 regulator-fixed（板上这些电由硬件常开，无 GPIO 使能）；"
-     "凭空补轨会抢走 LED/复用脚，必须一个都不许有", [
+    ("(2j) 负载开关正向断言：定昌出厂件里 4G 3.8V 与 USB host 5V 都是 GPIO 使能的 "
+     "regulator-fixed，TF 3.3V 是常供轨；缺任一 = 对应接口不上电。"
+     "反过来，fan / vcc3v3-pcie 出厂件里确实没有，反向断言一并保留", [
         ("/fan-regulator 不得存在（风扇口只有电源，无 GPIO 使能）",
-         r_absent(FAN, "EVB7 参考板的 fan-regulator")),
-        ("/vcc-3v8-4g 不得存在（4G/USB3 3.8V 由硬件常供）",
-         r_absent(V38, "EVB7 参考板的 vcc-3v8-4g")),
-        ("/vcc5v0-host 不得存在（该脚 GPIO4_B0 实为 SYS LED，补轨会抢 LED）",
-         r_absent(V5H, "EVB7 参考板的 vcc5v0-host")),
-        ("/vcc3v3-pcie 不得存在（mini PCIe 3.3V 常供）",
-         r_absent(V33P, "EVB7 参考板的 vcc3v3-pcie")),
-        ("/vcc-3v3-sd-s0-regulator 不得存在（TF 3.3V 走 PMIC 直供）",
-         r_absent(V33SD, "EVB7 参考板的 vcc-3v3-sd-s0")),
+         r_absent(FAN, "定昌出厂件无此轨")),
+        ("/vcc-3v8-4g 必须存在（4G / mini-PCIe 位 3.8V）",
+         r_has(V38, "compatible", "定昌出厂 dts 有 vcc-3v8-4g")),
+        ("vcc-3v8-4g 使能脚 = <&gpio3 PB4 ACTIVE_HIGH>（出厂原值）",
+         r_gpio(V38, "gpio", GPIO3, 12, 0)),
+        ("vcc-3v8-4g 常开（regulator-always-on：模组待机也要供电）",
+         r_has_bool(V38, "regulator-always-on")),
+        ("/vcc5v0-host 必须存在（4 个 USB Host 口 5V）",
+         r_has(V5H, "compatible", "定昌出厂 dtsi 有 vcc5v0-host")),
+        ("vcc5v0-host 使能脚 = <&gpio4 PB0 ACTIVE_HIGH>（出厂原值）",
+         r_gpio(V5H, "gpio", GPIO4, 8, 0)),
+        ("vcc5v0-host 常开（regulator-always-on）",
+         r_has_bool(V5H, "regulator-always-on")),
+        ("/vcc3v3-pcie 不得存在（mini PCIe 3.3V 由 3V3 直供，出厂无此轨）",
+         r_absent(V33P, "定昌出厂件无此轨")),
+        ("/vcc-3v3-sd-s0 必须存在（TF 卡 3.3V 轨，出厂 dtsi 原值）",
+         r_has(V33SD, "compatible", "定昌出厂 dtsi 有 vcc-3v3-sd-s0")),
         ("mini PCIe 口不得引用 vpcie3v3-supply（引用了就会等一个不存在的轨）",
          r_not_has("/pcie@fe170000", "vpcie3v3-supply", "出厂无此电源模型")),
-        ("TF 槽不得引用 vmmc-supply（出厂 mmc@fe2c0000 无此属性）",
-         r_not_has("/mmc@fe2c0000", "vmmc-supply", "出厂无此电源模型")),
+        ("TF 槽必须引用 vmmc-supply（指向 vcc-3v3-sd-s0，出厂原值）",
+         r_has("/mmc@fe2c0000", "vmmc-supply",
+               "定昌出厂 dtsi：vmmc-supply = <&vcc_3v3_sd_s0>")),
     ]),
 ]
 
@@ -538,22 +558,28 @@ def synth_tree():
         "/pinctrl": {},
         EMMC: {"status": _s("okay"), "bus-width": _p32(8),
                "mmc-hs400-enhanced-strobe": b""},
-        TF: {"status": _s("okay"), "no-sdio": b""},
+        TF: {"status": _s("okay"), "no-sdio": b"", "vmmc-supply": _p32(0x01)},
         SATA0: {"status": _s("okay")},
         "/hdmi@fde80000": {"status": _s("okay")},
         "/hdmi@fdea0000": {"status": _s("okay")},
         HDMIRX: {"status": _s("okay")},
         "/usbdrd3_0": {"status": _s("okay")},
-        "/usbdrd3_0/usb@fc000000": {"status": _s("okay"), "dr_mode": _s("otg")},
+        "/usbdrd3_0/usb@fc000000": {"status": _s("okay"), "dr_mode": _s("host"),
+                                    "extcon": _p32(0x07)},
         "/usbhost3_0": {"status": _s("okay")},
         "/usbhost3_0/usb@fcd00000": {"status": _s("okay")},
         PMIC: {},
-        # 板载 SYS LED：出厂 /leds/work = GPIO4_B0 ACTIVE_LOW + timer
+        # 板载 SYS LED：出厂 /leds/work = GPIO3_B7 ACTIVE_HIGH + heartbeat
         GPIO3: {"phandle": _p32(0x06)},
         "/leds": {"compatible": _s("gpio-leds")},
-        LEDS: {"gpios": _p32(0x02, 8, 1),
-               "linux,default-trigger": _s("timer")},
-        # 出厂无 fan / 3v8-4g / 5v0-host / 3v3-pcie / 3v3-sd-s0 负载开关（反向断言组）
+        LEDS: {"gpios": _p32(0x06, 15, 0),
+               "linux,default-trigger": _s("heartbeat")},
+        # 出厂电源轨：4G 3.8V（GPIO3_B4）、USB host 5V（GPIO4_B0）、TF 3.3V（常供）
+        V38: {"compatible": _s("regulator-fixed"), "gpio": _p32(0x06, 12, 0),
+              "regulator-always-on": b""},
+        V5H: {"compatible": _s("regulator-fixed"), "gpio": _p32(0x02, 8, 0),
+              "regulator-always-on": b""},
+        V33SD: {"compatible": _s("regulator-fixed")},
         # 板载 WiFi（BCM 系 SDIO）bring-up 全链路
         GPIO0: {"phandle": _p32(0x04)},
         WLAN: {"wifi_chip_type": _s("ap6275p"),
@@ -571,6 +597,7 @@ def synth_tree():
         t[p] = {"status": _s("okay")}
     for p in IP_BLOCKS:
         t[p] = {"status": _s("okay")}
+    t[IP_TRNG] = {"status": _s("okay")}
     for p in IP_OFF:
         t[p] = {"status": _s("disabled")}
     return t
@@ -609,24 +636,34 @@ def selftest():
         ("wifi_chip_type ap6275p→ap6275q", [(pic(WLAN, "wifi_chip_type"), b"ap6275q\x00")]),
         ("sdio bus-width 4→2", [(pic(SDIO, "bus-width"), b"\x02\x00\x00\x00")]),
         ("pwrseq REG_ON 引脚 C4→C5", [(pic(PWRSEQ, "reset-gpios") + 4, _p32(21))]),
-        ("aliases mmc2 改址（WiFi 序号漂移）", [(pic(ALIASES, "mmc2"), b"/mmc@fe2d0001\x00")]),
+        ("aliases mmc2 改址（WiFi 序号漂移，块设备命名跟着变）", None,
+         lambda t: t[ALIASES].__setitem__("mmc2", _s("/mmc@fe2d0001"))),
         ("gmac0 PHY 误删 eee-broken-1000t（EEE 复活 → 静默丢包风险）", None,
          lambda t: t[PHY0].pop("eee-broken-1000t")),
         ("gmac0 PHY 复位时序 20000→2000us", [(pic(G0, "snps,reset-delays-us") + 4, _p32(2000))]),
         ("pcie2x1l1 bus-range 0x30→0x40（eth1 命名失配）", [(pic(PCIE_RTL8111, "bus-range"), _p32(0x40))]),
-        ("work_led 触发器 timer→heartbeat（EVB7 写法，A588 上语义不符）", None,
-         lambda t: t[LEDS].__setitem__("linux,default-trigger", _s("heartbeat"))),
-        ("work_led 误指向 GPIO3_B7（EVB7 参考板脚位，A588 上不亮）", None,
-         lambda t: t[LEDS].__setitem__("gpios", _p32(0x06, 15, 0)), 2),
-        ("work_led 极性 LOW→HIGH（灯常亮/常灭，看不出状态）", None,
-         lambda t: t[LEDS].__setitem__("gpios", _p32(0x02, 8, 0))),
+        ("work_led 触发器 heartbeat→timer（灯变常亮，看不到心跳）", None,
+         lambda t: t[LEDS].__setitem__("linux,default-trigger", _s("timer"))),
+        ("work_led 误指向 GPIO4_B0（那是 vcc5v0-host 的 5V 使能，同脚抢供电）", None,
+         lambda t: t[LEDS].__setitem__("gpios", _p32(0x02, 8, 0)), 2),
+        ("work_led 极性 HIGH→LOW（灯常亮/常灭，看不出状态）", None,
+         lambda t: t[LEDS].__setitem__("gpios", _p32(0x06, 15, 1))),
         ("vepu 擅自使能（出厂 disabled，与 rkvenc 重叠白占资源）", None,
          lambda t: t["/vepu@fdb50000"].__setitem__("status", _s("okay"))),
-        ("rng 擅自使能（出厂 disabled，ARMv8 RNDR 已足够）", None,
-         lambda t: t["/rng@fe378000"].__setitem__("status", _s("okay"))),
-        ("凭空补 vcc5v0-host 轨（抢走 GPIO4_B0 LED 脚）", None,
-         lambda t: t.__setitem__(V5H, {"compatible": _s("regulator-fixed"),
-                                       "gpio": _p32(0x02, 8, 0)})),
+        ("rng 被关掉（出厂 okay，关掉则 hw_random 退到软件熵池）", None,
+         lambda t: t[IP_TRNG].__setitem__("status", _s("disabled"))),
+        ("删掉 vcc5v0-host 轨（4 个 USB Host 口无 5V）", None,
+         lambda t: t.pop(V5H), 3),
+        ("删掉 vcc-3v8-4g 轨（4G / mini-PCIe 位不上电）", None,
+         lambda t: t.pop(V38), 3),
+        ("vcc-3v8-4g 使能脚 PB4→PB5（点错脚）", None,
+         lambda t: t[V38].__setitem__("gpio", _p32(0x06, 13, 0))),
+        ("vcc5v0-host 去掉 always-on（休眠后 USB 断电）", None,
+         lambda t: t[V5H].pop("regulator-always-on")),
+        ("TF 槽去掉 vmmc-supply（卡槽无 3.3V，TF 不识别）", None,
+         lambda t: t[TF].pop("vmmc-supply")),
+        ("usbdrd_dwc3_0 改回 otg（出厂是 host）", None,
+         lambda t: t["/usbdrd3_0/usb@fc000000"].__setitem__("dr_mode", _s("otg"))),
         ("凭空补 fan-regulator 轨（EVB7 残留）", None,
          lambda t: t.__setitem__(FAN, {"compatible": _s("regulator-fixed"),
                                        "gpio": _p32(0x02, 5, 0)})),

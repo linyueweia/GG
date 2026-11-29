@@ -140,12 +140,30 @@ def main(argv):
                  " , ".join(sorted(c_shift[k][1]))))
     print("  —— 小计 %d" % len(c_shift))
     print("--- C2. 同脚复用（出厂消费者仍在，本仓多挂；须有据）---")
+    unregistered = {k: v for k, v in c_reuse.items() if k not in EXPECTED_REUSE}
     for k in sorted(c_reuse):
-        print("  %-10s\n     出厂: %s\n     本仓: %s"
-              % (pn(*k), " , ".join(sorted(c_reuse[k][0])),
+        print("  %s %-10s\n     出厂: %s\n     本仓: %s"
+              % ("✅" if k in EXPECTED_REUSE else "❌", pn(*k),
+                 " , ".join(sorted(c_reuse[k][0])),
                  " , ".join(sorted(c_reuse[k][1]))))
-    print("  —— 小计 %d" % len(c_reuse))
-    return 1 if (a or c_shift) else 0
+        if k in EXPECTED_REUSE:
+            print("     依据: %s" % EXPECTED_REUSE[k])
+        else:
+            print("     依据: 未登记 —— 要么补一条 EXPECTED_REUSE，要么改回单消费者")
+    print("  —— 小计 %d（已登记 %d，未登记 %d）"
+          % (len(c_reuse), len(c_reuse) - len(unregistered), len(unregistered)))
+    return 1 if (a or c_shift or unregistered) else 0
+
+
+# C2 同脚复用登记：{(bank, pin): 理由}。命中＝已核对过、语义不冲突；
+# 未登记的同脚复用一律判红（"须有据"要落到代码里，不能只写在文档里）。
+EXPECTED_REUSE = {
+    (0, 20): "GPIO0_C4 = WiFi REG_ON：WIFI,poweren_gpio 与 sdio-pwrseq::reset-gpios "
+             "同指此脚，是 RK3588 EVB 官方写法（pwrseq 在 mmc 枚举前拉复位，poweren "
+             "供 wlan-platdata 上电时序用）。两者共用同一电平语义，不构成争用；"
+             "本仓的实现是把 pwrseq 的 pinctrl-0 直接指向原厂 wifi_poweren_gpio，"
+             "没有另建同脚 pinctrl。",
+}
 
 
 if __name__ == "__main__":

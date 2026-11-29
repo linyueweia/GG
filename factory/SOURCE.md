@@ -1,0 +1,82 @@
+# 基线件来源档案（SOURCE）
+
+本文件记录 `factory/` 三个文件的确切来处。**换件必须改这里**，否则下一轮审计就没有可比对的锚点。
+
+## 一、取件坐标
+
+| 项 | 值 |
+|---|---|
+| 仓库 | `github.com/yifengyou/dc-a588-kernel-6.1.115` |
+| 分支 | `master` |
+| Commit | `6990a20860ca028490e7563eb17ac30c83518b98` |
+| 提交日期 | 2025-07-08 |
+| 提交说明（原文） | `add dc-a588 dts suport. dts from qq group.` |
+| 取件路径 | `arch/arm64/boot/dts/rockchip/rk3588-dc-a588.dts`<br>`arch/arm64/boot/dts/rockchip/rk3588-dc-a588.dtsi` |
+| 取件方式 | GitHub raw 直取（HTTPS），**不是**固件解包 |
+| 取件时间 | 2026-11-29 |
+
+## 二、文件清单
+
+| 文件 | 字节 | 行 | DTB 节点 | SHA-256 |
+|---|---|---|---|---|
+| `rk3588-dc-a588.dts` | 20,554 | 887 | — | `4b6fcd9f5e3e15511876e83cebab8e8dc3239d42ef92f8b263660171b1e20ae1` |
+| `rk3588-dc-a588.dtsi` | 9,028 | 538 | — | `ff68833e46f448fb6a3e02340538e29134ac11fa797a7a99b07e7153907ddb3d` |
+| `rk3588-dc-a588.dtb` | 276,752 | — | 1,536 | `ccbac72d33f6c07377698469b04272e44a8c27b24f397c1fc0d9dd5db3836004` |
+
+`.dtb` 是本仓用 `kern-mini` 骨架重编的产物（命令见第五节），不是上家提供的二进制。
+保留它是为了让审计有一个**与源码严格对应**的对照件。
+
+## 三、为什么换成这份
+
+上一版基线取自 `linyueweia/DC-A588` 的 `armbian-conf/dc-a588-bsp-dts/`。那是一份**孤立的 DTS 片段目录**：没有内核树上下文，谁都能往里丢文件，无法区分哪段是原厂、哪段是适配者为跑 Armbian 加的。
+
+本版来自一棵**完整内核源码树**，特征是成体系的：
+
+- 根目录有定昌 BSP 的构建件：`dc-a588.sh`（板级构建脚本）、`boot.its`（FIT 镜像描述）、`logo.bmp` / `logo_kernel.bmp`（开机 logo）
+- 板级文件放在 `arch/arm64/boot/dts/rockchip/`，与 RK 官方 BSP 布局一致
+- 同一份 DTS 在作者的 5.10 与 6.1 两棵内核树里**逐字节相同**（两棵树独立提交、大小同为 20,554 B，`cmp` 无差异）
+- 全文 887 行里**没有**上一版存在的 `fusb302` / `vbus5v0_typec` / `usbc0` / `sdio_pwrseq` 等第三方 bring-up 段落
+
+这些特征指向「定昌随板发给客户的 BSP 源码包」，而不是某人为适配 Armbian 而改出来的工作副本。**这是本版比上一版可信的全部理由，也是它的上限。**
+
+## 四、证据边界（这一节不许删）
+
+> **这份文件仍然不是从原厂固件镜像里提取的。**
+>
+> 提交说明自述 `dts from qq group` —— 经手人是从技术群里拿到的，不是自己从机器里 dump 的。
+> 它能证明的是「这是定昌 BSP 交付物的形态」，**不能**证明「与你手上那台机器的 flash 里跑的 DTB 逐字节相同」。
+
+差别是真实存在的：厂商发布固件时完全可能另改一份（改 `model`、关某个功能、动分区表），
+而源码树里留的是"设计版"。所以拿到原厂 Ubuntu / Android / DB12 固件后，必须用
+`tools/reverify-factory.py` 拿真 DTB 复核一次，见第六节。
+
+## 五、复现编译
+
+```bash
+# 依赖：kern-mini 骨架（含 rk3588.dtsi / rk3588s.dtsi / rk3588-rk806-single.dtsi /
+#       rk3588-linux.dtsi / rk3588s-pinctrl.dtsi / include/dt-bindings）
+cd kern-mini
+cp factory/rk3588-dc-a588.dts* arch/arm64/boot/dts/rockchip/
+cpp -nostdinc -I include -I arch/arm64/boot/dts/rockchip \
+    -undef -D__DTS__ -x assembler-with-cpp \
+    -o /tmp/pre.dts arch/arm64/boot/dts/rockchip/rk3588-dc-a588.dts
+dtc -@ -I dts -O dtb -o /tmp/factory.dtb /tmp/pre.dts
+sha256sum /tmp/factory.dtb     # 应得 ccbac72d...6004
+```
+
+`-@` 不能省：vendor 树的 pinctrl 用了 `/omit-if-no-ref/`，不加 `-@` 会丢掉
+348 个未被引用的 pinctrl 组（1,539 → 1,143 节点），后续全树比对会产生 350 条假红。
+
+## 六、复核通道
+
+```bash
+# 拿到原厂固件里的 DTB 后，一条命令判断哪些结论要翻案
+python3 tools/reverify-factory.py /path/to/原厂.dtb
+
+# 直接对比两棵 DTB 的全树语义差异（硬红必须为 0）
+python3 tools/factory-parity-audit.py --baseline factory/rk3588-dc-a588.dtb \
+        --candidate build/rk3588-dc-a588.dtb
+```
+
+真件与本件一致（差异 0）⇒ 本目录可升格为「已证实的出厂真值」，届时删掉第四节。
+不一致 ⇒ 按输出逐项判读，先改 `factory/`，再改 `patch/`，**不要反过来**。
