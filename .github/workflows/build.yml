@@ -158,7 +158,7 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.task != 'check' }}
         run: |
           set +e
-          python3 tools/roceos-sync.py --repo DC_iNextOS
+          python3 tools/roceos-sync.py --repo GG
           rc=$?
           # 0=已最新 10=已重建并改好 pin 2=输入/网络/校验失败
           case "$rc" in

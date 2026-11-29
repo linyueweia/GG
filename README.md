@@ -1,4 +1,4 @@
-# DC_iNextOS —— 定昌 DC_A588（RK3588）的 iNextOS 板级适配仓库
+# GG —— 定昌 DC_A588（RK3588）的 iNextOS 板级适配仓库
 
 本仓把 [linyueweia/lyw-OS](https://github.com/linyueweia/lyw-OS)（LYT T68M / RK3568，已实机验收）的
 **全部工程方法论**平移到定昌 DC_A588（RK3588，8+64G，双千兆 + SATA + USB3 + HDMI IN）：
@@ -17,7 +17,7 @@
 - **CI 自证**：判据脚本单点化（`tools/`），构建产物逐条断言，不给假绿。
 
 ```
-DC_iNextOS/
+GG/
 ├── .github/workflows/build.yml       # 唯一工作流：upstream → roceos → dtb → build
 ├── config/boards/dc-a588.csc         # 板级配置（family/board/分区表/网络栈/udev/钩子）
 ├── factory/                          # 对照基线三件套（只读 + SHA256SUMS；来源未证实，见 10.1）

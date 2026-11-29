@@ -51,7 +51,7 @@ REPO_META = {
     "lyw-OS": "extensions/t68m-roceos.sh",
     "lyw-rr": "extensions/lyw-rr-roceos.sh",
     "lyw-hh": "extensions/lyw-hh-roceos.sh",
-    "DC_iNextOS": "extensions/a588-roceos.sh",
+    "GG": "extensions/a588-roceos.sh",
 }
 
 
