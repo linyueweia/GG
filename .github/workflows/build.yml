@@ -204,8 +204,11 @@ jobs:
   # 编不过就停，别开整机。取树用 codeload tar 片段（sparse clone 会漏软链文件）。
   dtb:
     name: DTB 快验（只编板级 DTS + 板级判据）
+    # 只要会走到构建，就必须先过这道门：auto（全链）/ dtb（单独快验）/ build（只构建）
+    # 三种入口都跑。历史坑：task=build 曾跳过本 job，等于「只构建」时 64 条判据
+    # （含 gmac0 PHY 的 eee-broken-1000t 断言）一条都没跑，构建前失去 DTS 防线。
     if: |
-      (github.event_name != 'workflow_dispatch' || inputs.task == 'auto' || inputs.task == 'dtb')
+      (github.event_name != 'workflow_dispatch' || inputs.task == 'auto' || inputs.task == 'dtb' || inputs.task == 'build')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
