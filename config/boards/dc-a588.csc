@@ -6,12 +6,14 @@
 #         + 1x RTL8111 GbE (pcie2x1l1@fe180000, 域3 bus 0x31 → 0003:31:00.0 → eth1；
 #         r8169 不走 phylib，EEE/ASPM 由驱动自身兜底)
 #   STO : eMMC 64G (sdhci@fe2e0000) + TF (sdmmc@fe2c0000) + SATA0 @fe210000（板上唯一原生 SATA）
-#   USB : USB2 host ×2 组 + USB3.0 外置座子 (usbhost_dwc3_0@fcd00000) + Type-C OTG (dwc3_0@fc000000)
-#   DISP: HDMI0+HDMI1 + DP0/DP1 + HDMI-IN (hdmirx@fdee0000，256MB CMA 预留)
-#   WLAN: 板载 BCM 系 SDIO 模组（型号待实机确认：BSP 串 ap6275p，规格书标题写 WiFi6）。
-#         出厂 DTB 的 sdio 主控 =disabled，本仓按 easepi-r2 同款 bring-up：
-#         &sdio + sdio_pwrseq（REG_ON=GPIO0_C4）+ hym8563 32k LPO；
-#         固件按 brcmfmac43455 三件套断言（armbian-firmware 提供）
+#   USB : USB2 host ×2 组 + USB3.0 外置 A 座 (usbhost_dwc3_0@fcd00000)
+#         + USB3.0 OTG 调试口 (dwc3_0@fc000000, dr_mode=host)；板上无 Type-C
+#   DISP: HDMI0 + HDMI1 + HDMI-IN (hdmirx@fdee0000，256MB CMA 预留)；规格书无 DP 口
+#   WLAN: 板载 AP6275P = **PCIe** WiFi 模组（P=PCIe / S=SDIO），宿主 pcie2x1l0@fe170000，
+#         出厂即 okay（PERST#=GPIO1_PB4 + skip-scan-in-resume）⇒ DTS 不为 WiFi 做任何事。
+#         固件 brcmfmac43752-pcie（brcm/brcmfmac43752-pcie.bin/.clm_blob/.txt）。
+#   BT  : 原厂 uart8+wireless_bluetooth 均 okay；本项目不用蓝牙，DTS 末尾置 disabled
+#         （同时释放 GPIO3_A2~A5 与 3 个 BT 控制脚，IO1=GPIO3_A0 因此恢复空闲）
 #   PMIC: RK806 单体（SPI2 attach，rk806single@0）；RTC hym8563；音频 es8388；4G 座 = mini PCIe（USB 通道）
 #
 # ── 板级 DTS 的权威件与旁证 ──────────────────────────────────────────────

@@ -69,7 +69,7 @@ SPEC_PINS = [
     ("触摸 SCL",          "6.1.15", 3, 23, "i2c5",   "I2C5_SCL，i2c5m0", None),
     # 6.1.16 GPIO 排针（4 个）
     ("GPIO 排针 IO1",     "6.1.16", 3,  0, None,     "规格书标 GPIO3_A0",
-     "启用 &sdio（增强②）后归 WiFi SDIO_CLK，二者不可兼得；不用 WiFi 时关掉 &sdio 即可拿回"),
+     "SDIO bring-up 已于 2026-11-30 撤回（WiFi 实为 PCIe 的 AP6275P），该脚归 IO1 自由使用；若将来改回 SDIO 方案，A0 会被 D0 占用，二者不可兼得"),
     ("GPIO 排针 IO2",     "6.1.16", 3, 11, None,     "规格书标 GPIO3_B3", None),
     ("GPIO 排针 IO3",     "6.1.16", 3, 10, None,     "规格书标 GPIO3_B2", None),
     ("GPIO 排针 IO4",     "6.1.16", 1, 30, None,     "规格书标 GPIO1_D6（1.8V 域，注意电平）", None),

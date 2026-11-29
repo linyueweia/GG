@@ -320,7 +320,8 @@ def r_absent(path, why=""):
 # ---------------------------------------------------------------- 判据表
 G0 = "/ethernet@fe1b0000"                       # gmac0（板上唯一 GMAC，eth0）
 PHY0 = G0 + "/mdio/phy@1"              # rgmii_phy reg=<0x1>
-PCIE_MINIPCIE = "/pcie@fe170000"                # pcie2x1l0（mini PCIe 座，域2 bus 0x21）
+PCIE_WIFI = "/pcie@fe170000"                    # pcie2x1l0（板载 WiFi AP6275P 宿主，域2 bus 0x20-0x2f）
+PCIE_MINIPCIE = "/pcie@fe190000"                # pcie2x1l2（mini PCIe 4G 座，域4 bus 0x40-0x4f，出厂 disabled）
 PCIE_RTL8111 = "/pcie@fe180000"                 # pcie2x1l1（RTL8111 第二网口，域3 bus 0x31）
 PMIC = "/spi@feb20000/rk806single@0"            # RK806 单体（SPI2 attach）
 EMMC = "/mmc@fe2e0000"
@@ -329,6 +330,8 @@ SATA0 = "/sata@fe210000"
 HDMIRX = "/hdmirx-controller@fdee0000"
 SDIO = "/mmc@fe2d0000"                          # 板载 WiFi 模组的 SDIO 主控
 WLAN = "/wireless-wlan"                         # wlan-platdata（REG_ON/host_wake）
+BT = "/wireless-bluetooth"                      # bluetooth-platdata（本项目关闭）
+UART8 = "/serial@febb0000"                      # BT 的 UART 主机侧（本项目关闭）
 PWRSEQ = "/sdio-pwrseq"                         # WiFi 上电时序
 ALIASES = "/aliases"                            # mmc 序号锁定（出厂地面真相）
 GPIO0 = "/pinctrl/gpio@fd8a0000"                # RK_PC4=REG_ON、RK_PB2=host_wake
@@ -401,53 +404,49 @@ GROUPS = [
         ("gmac0 snps,mtl-tx-config 在位（TX 队列，缺则发送队列退化）",
          r_has(G0, "snps,mtl-tx-config")),
     ]),
-    ("(2e) eth1 = RTL8111@pcie2x1l1；miniPCIe 口 = pcie2x1l0", [
+    ("(2e) eth1 = RTL8111@pcie2x1l1；板载 WiFi = pcie2x1l0（PCIe）", [
         ("pcie2x1l1 okay（RTL8111 宿主，缺则 eth1 消失）", r_status(PCIE_RTL8111)),
         ("pcie2x1l1 reset-gpio = <&gpio4 PA2 ACTIVE_HIGH>（权威件原值）",
          r_gpio(PCIE_RTL8111, "reset-gpios", GPIO4, 2, 0)),
-        ("pcie2x1l0 okay（mini PCIe 座，4G/扩展通道）", r_status(PCIE_MINIPCIE)),
-        ("pcie2x1l0 reset-gpio = <&gpio1 PB4 ACTIVE_HIGH>",
-         r_gpio(PCIE_MINIPCIE, "reset-gpios", GPIO1, 12, 0)),
-        ("pcie2x1l0 rockchip,skip-scan-in-resume（休眠唤醒不重扫，权威件原值）",
-         r_has(PCIE_MINIPCIE, "rockchip,skip-scan-in-resume")),
+        ("pcie2x1l0 okay（板载 WiFi AP6275P 宿主，出厂已使能；WiFi 走 PCIe 不走 SDIO）",
+         r_status(PCIE_WIFI)),
+        ("pcie2x1l0 reset-gpio = <&gpio1 PB4 ACTIVE_HIGH>（模组 PERST#，权威件原值）",
+         r_gpio(PCIE_WIFI, "reset-gpios", GPIO1, 12, 0)),
+        ("pcie2x1l0 rockchip,skip-scan-in-resume（休眠唤醒不重扫，WiFi-PCIe 专用属性）",
+         r_has(PCIE_WIFI, "rockchip,skip-scan-in-resume")),
+        ("pcie2x1l2 disabled（mini PCIe 4G 座走 USB 通道，PCIe lane 出厂即关）",
+         r_status(PCIE_MINIPCIE, "disabled")),
         ("pcie2x1l1 linux,pci-domain=3（udev 依此把 RTL8111 命名为 eth1）",
          r_cells(PCIE_RTL8111, "linux,pci-domain", 3)),
         ("pcie2x1l1 bus-range=0x30..0x3f（⇒ BDF 0003:31:00.0，与 udev 规则一致）",
          r_cells_all(PCIE_RTL8111, "bus-range", [0x30, 0x3f])),
     ]),
-    ("(2e+) 板载 WiFi（BCM 系 SDIO 模组，型号待实机确认）：出厂 DTB 的 "
-     "wifi_chip_type=ap6275p（BSP 原串，android/Linux 两边一致）、sdio 主控=disabled "
-     "（出厂固件未拉起）；本仓按 easepi-r2 同款 bring-up：&sdio + mmc-pwrseq + hym8563 32k LPO", [
-        ("wifi_chip_type=ap6275p（出厂 DTB 原值；brcmfmac 不读此字段，按 SDIO CIS 自动匹配固件，"
-         "但字符串层必须与出厂一致，否则 vendor 私有驱动/产测脚本会误判芯片型号）",
+    ("(2e+) 板载无线：WiFi 走 PCIe（pcie2x1l0 出厂即 okay，DTS 不动）；蓝牙按本项目需求关闭。"
+     "sdio 主控必须保持出厂 disabled —— 本仓曾 bring-up 过 &sdio，2026-11-30 撤回："
+     "AP6275P 的 P 是 PCIe 版（同系列 AP6275S 才是 SDIO），且 SDIO m1 的 A0~A5 与蓝牙 "
+     "uart8_m1 的 A2~A5 物理重叠，一块 PCB 不可能同时接给两者", [
+        ("wifi_chip_type=ap6275p（出厂 DTB 原值；brcmfmac 按总线自动匹配固件，"
+         "但字符串必须与出厂一致，否则 vendor 私有驱动/产测脚本会误判型号）",
          r_str(WLAN, "wifi_chip_type", "ap6275p")),
         ("WIFI,poweren_gpio = <&gpio0 PC4 ACTIVE_HIGH>（REG_ON，出厂原值）",
          r_gpio(WLAN, "WIFI,poweren_gpio", GPIO0, 20, 0)),
         ("WIFI,host_wake_irq = <&gpio0 PB2 ACTIVE_HIGH>（出厂原值）",
          r_gpio(WLAN, "WIFI,host_wake_irq", GPIO0, 10, 0)),
-        ("sdio 主控 mmc@fe2d0000 okay（出厂 disabled，bring-up 必改）",
-         r_status(SDIO)),
-        ("sdio 支持卡型 supports-sdio（缺则 brcmfmac 永远扫不到）",
-         r_has(SDIO, "supports-sdio")),
-        ("sdio bus-width=4（SDIO 3.0 四线）", r_cells(SDIO, "bus-width", 4)),
-        ("sdio max-frequency=150MHz（easepi-r2 同值）",
-         r_cells(SDIO, "max-frequency", 150000000)),
-        ("sdio 挂接 mmc-pwrseq（上电时序交给 pwrseq 核心）",
-         r_has(SDIO, "mmc-pwrseq")),
-        ("sdio non-removable（WiFi 模组不可热拔）", r_has(SDIO, "non-removable")),
-        ("sdio_pwrseq reset-gpios = <&gpio0 PC4 ACTIVE_LOW>（同 REG_ON 脚，"
-         "rk3588 EVB 官方写法 poweren/pwrseq 共存）",
-         r_gpio(PWRSEQ, "reset-gpios", GPIO0, 20, 1)),
-        ("sdio_pwrseq 32k LPO 时钟来自 hym8563（clock-names=ext_clock）",
-         r_str(PWRSEQ, "clock-names", "ext_clock")),
-        ("sdio_pwrseq 上电后延时 200ms（easepi-r2 同值）",
-         r_cells(PWRSEQ, "post-power-on-delay-ms", 200)),
+        ("sdio 主控 mmc@fe2d0000 必须 disabled（出厂原值；bring-up 会与蓝牙 UART 抢 A0~A5，"
+         "还会把 IO1=GPIO3_A0 一起占掉）",
+         r_status(SDIO, "disabled")),
+        ("/sdio-pwrseq 必须不存在（撤回的增强②；留着就白占 REG_ON 脚与 32k 时钟）",
+         r_absent(PWRSEQ, "2026-11-30 撤回 SDIO bring-up")),
+        ("/wireless-bluetooth disabled（本项目不用蓝牙：释放 A2~A5 与 3 个 BT 控制脚）",
+         r_status(BT, "disabled")),
+        ("uart8(ttyS8) disabled（BT 的 UART 主机侧；规格书对外串口只有 ttyS0/S2/S3/S7）",
+         r_status(UART8, "disabled")),
         ("aliases mmc0=eMMC（出厂序号，rootfs mmcblk0 稳定）",
          r_str(ALIASES, "mmc0", EMMC)),
         ("aliases mmc1=TF（出厂序号）", r_str(ALIASES, "mmc1", TF)),
         # 注意：mmc2 不写在本仓 dts 里，它由内核树的 rk3588-linux.dtsi 提供
         # （`mmc2 = &sdio;`）——判据对着**编译产物**写，不能照 dts 文本写。
-        ("aliases mmc2=WiFi SDIO（内核树 rk3588-linux.dtsi 提供，出厂序号）",
+        ("aliases mmc2=sdio（出厂序号；主控 disabled 也必须保留，否则块设备序号漂移）",
          r_str(ALIASES, "mmc2", SDIO)),
     ]),
     ("(2f) USB 全家：USB2 host ×2 组 + USB3 drd/host glue", [
@@ -504,8 +503,10 @@ GROUPS = [
          r_absent(V33P, "定昌出厂件无此轨")),
         ("/vcc-3v3-sd-s0 必须存在（TF 卡 3.3V 轨，出厂 dtsi 原值）",
          r_has(V33SD, "compatible", "定昌出厂 dtsi 有 vcc-3v3-sd-s0")),
-        ("mini PCIe 口不得引用 vpcie3v3-supply（引用了就会等一个不存在的轨）",
-         r_not_has("/pcie@fe170000", "vpcie3v3-supply", "出厂无此电源模型")),
+        ("mini PCIe(4G) 口与板载 WiFi 都不得引用 vpcie3v3-supply（会等一个不存在的轨）",
+         r_not_has(PCIE_MINIPCIE, "vpcie3v3-supply", "出厂无此电源模型")),
+        ("板载 WiFi 口不得引用 vpcie3v3-supply（模组只由 WL_REG_ON 上电）",
+         r_not_has(PCIE_WIFI, "vpcie3v3-supply", "出厂无此电源模型")),
         ("TF 槽必须引用 vmmc-supply（指向 vcc-3v3-sd-s0，出厂原值）",
          r_has("/mmc@fe2c0000", "vmmc-supply",
                "定昌出厂 dtsi：vmmc-supply = <&vcc_3v3_sd_s0>")),
@@ -550,9 +551,10 @@ def synth_tree():
                        "reset-gpios": _p32(0x02, 2, 0),
                        "linux,pci-domain": _p32(3),
                        "bus-range": _p32(0x30, 0x3f)},
-        PCIE_MINIPCIE: {"status": _s("okay"),
-                        "reset-gpios": _p32(0x03, 12, 0),
-                        "rockchip,skip-scan-in-resume": b""},
+        PCIE_WIFI: {"status": _s("okay"),
+                    "reset-gpios": _p32(0x03, 12, 0),
+                    "rockchip,skip-scan-in-resume": b""},
+        PCIE_MINIPCIE: {"status": _s("disabled")},
         GPIO4: {"phandle": _p32(0x02)},
         GPIO1: {"phandle": _p32(0x03)},
         "/pinctrl": {},
@@ -580,17 +582,15 @@ def synth_tree():
         V5H: {"compatible": _s("regulator-fixed"), "gpio": _p32(0x02, 8, 0),
               "regulator-always-on": b""},
         V33SD: {"compatible": _s("regulator-fixed")},
-        # 板载 WiFi（BCM 系 SDIO）bring-up 全链路
+        # 板载无线：WiFi 走 PCIe（l0 已 okay、DTS 不动）；sdio 主控保持出厂 disabled；
+        # 蓝牙与 uart8 按本项目需求关闭（撤回 2026-11-30 之前的 SDIO bring-up）
         GPIO0: {"phandle": _p32(0x04)},
         WLAN: {"wifi_chip_type": _s("ap6275p"),
                "WIFI,poweren_gpio": _p32(0x04, 20, 0),
                "WIFI,host_wake_irq": _p32(0x04, 10, 0)},
-        PWRSEQ: {"reset-gpios": _p32(0x04, 20, 1),
-                 "clock-names": _s("ext_clock"),
-                 "post-power-on-delay-ms": _p32(200)},
-        SDIO: {"status": _s("okay"), "supports-sdio": b"",
-               "bus-width": _p32(4), "max-frequency": _p32(150000000),
-               "mmc-pwrseq": _p32(0x05), "non-removable": b""},
+        SDIO: {"status": _s("disabled")},
+        BT: {"status": _s("disabled")},
+        UART8: {"status": _s("disabled")},
         ALIASES: {"mmc0": _s(EMMC), "mmc1": _s(TF), "mmc2": _s(SDIO)},
     }
     for p in USB2_NODES:
@@ -634,8 +634,10 @@ def selftest():
         ("hdmirx okay→disab", [(pic(HDMIRX, "status"), b"disab")]),
         ("usbhost3_0 okay→disab", [(pic("/usbhost3_0", "status"), b"disab")]),
         ("wifi_chip_type ap6275p→ap6275q", [(pic(WLAN, "wifi_chip_type"), b"ap6275q\x00")]),
-        ("sdio bus-width 4→2", [(pic(SDIO, "bus-width"), b"\x02\x00\x00\x00")]),
-        ("pwrseq REG_ON 引脚 C4→C5", [(pic(PWRSEQ, "reset-gpios") + 4, _p32(21))]),
+        ("sdio 主控被误 bring-up（与蓝牙 UART 抢 A0~A5、还占掉 IO1）", None,
+         lambda t: t[SDIO].__setitem__("status", _s("okay"))),
+        ("蓝牙节点被误开（A2~A5 与 3 个 BT 控制脚重新被占）", None,
+         lambda t: t[BT].__setitem__("status", _s("okay"))),
         ("aliases mmc2 改址（WiFi 序号漂移，块设备命名跟着变）", None,
          lambda t: t[ALIASES].__setitem__("mmc2", _s("/mmc@fe2d0001"))),
         ("gmac0 PHY 误删 eee-broken-1000t（EEE 复活 → 静默丢包风险）", None,

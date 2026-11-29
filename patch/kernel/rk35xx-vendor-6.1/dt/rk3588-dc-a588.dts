@@ -910,50 +910,43 @@
 	pinctrl-0 = <&uart2m0_xfer>;
 };
 
-/* ② 板载 WiFi（SDIO）
- * 原厂状态：/mmc@fe2d0000 (sdio) status="disabled"，且全文件无 &sdio 节点
- *           ⇒ 出厂固件的 WiFi 数据通路是关的（BSP 这块没做完）。
- * 补的依据：规格书载板载 WiFi/BT 模组；引脚组 sdiom1_pins（func2，gpio3
- *           A0~A5）出厂已编进树（/pinctrl/sdio/sdiom1-pins），只是控制器
- *           没使能 —— 说明硬件通路存在，缺的只是软件开关。
- *           上电时序复用原厂已有的 wifi_poweren_gpio（GPIO0_C4），
- *           不新增同脚 pinctrl，避免一个脚两套配置。
- * 失效后果：wlan0 不出现，不影响启动与其余功能。
- * 待实机确认：芯片实际型号（BSP 串 wifi_chip_type="ap6275p"，规格书称 WiFi6）。 */
-/ {
-	sdio_pwrseq: sdio-pwrseq {
-		compatible = "mmc-pwrseq-simple";
-		clocks = <&hym8563>;
-		clock-names = "ext_clock";
-		pinctrl-names = "default";
-		pinctrl-0 = <&wifi_poweren_gpio>;
-		post-power-on-delay-ms = <200>;
-		reset-gpios = <&gpio0 RK_PC4 GPIO_ACTIVE_LOW>;
-	};
+/* ② 撤回 SDIO WiFi 增强（原 ②，2026-11-30 撤回）
+ * 原判断（错）：把 wifi_chip_type="ap6275p" 里的 P 当成系列名，按 SDIO 处理；
+ *   理由只是 /pinctrl/sdio/sdiom1-pins 出厂在树里。SoC 的 pinctrl dtsi 是全量
+ *   编入的，树里有这个组不等于硬件走了这组脚 —— 这条证据本身不成立。
+ * 撤回依据（三条，互相独立）：
+ *   ① 型号即接口：AP6275P 的 P = PCIe，同系列 AP6275S 才是 SDIO 3.0；
+ *      官方固件名也分成 brcmfmac43752-pcie.bin / -sdio.bin 两套。
+ *   ② 出厂 &pcie2x1l0(fe170000) 本就 status="okay"，带 reset-gpios GPIO1_PB4
+ *      与 rockchip,skip-scan-in-resume（WiFi PCIe 专用属性）；三个 2x1 控制器
+ *      正好是 l0=WiFi(okay) / l1=RTL8111(okay) / l2=mini-PCIe 4G lane(disabled)。
+ *   ③ 反证最硬：蓝牙 uart8_m1 占 GPIO3_A2/A3/A4/A5 四根，而 SDIO m1 要
+ *      A0~A5 六根 —— 同一块 PCB 不可能把 A2~A5 同时接给 BT UART 和 SDIO。
+ *      厂商把 uart8 设 okay 并启用流控，说明 A2~A5 就是 BT；WiFi 只能是 PCIe。
+ * 撤回后果：WiFi 走 PCIe，不受影响；A0~A5 全部还给 GPIO（IO1=GPIO3_A0 恢复可用），
+ *   也不再与蓝牙的 UART 脚互抢。若实机 lspci 无 43752 且 wlan0 不出现，
+ *   才回头按 SDIO 重试 —— 那时必须同时关掉蓝牙，两者抢同一组脚。 */
+
+/* ③ 关闭板载蓝牙
+ * 原厂状态：&uart8 status="okay"（pinctrl = uart8m1_xfer + uart8m1_ctsn），
+ *           /wireless-bluetooth status="okay"（pinctrl-0 另加 uart8m1_rtsn）。
+ * 依据：本项目是软路由 + NAS，不用蓝牙。留着这两个节点就要常驻占
+ *       GPIO3_A2/A3/A4/A5（UART 四线）+ GPIO0_C6(BT_REG_ON)
+ *       + GPIO0_C5(HOST_WAKE_BT) + GPIO0_A0(BT_WAKE_HOST)，
+ *       还要多加载一个 bluetooth-platdata 驱动；规格书对外串口只有
+ *       ttyS0/S2/S3/S7，uart8(ttyS8) 本来就不对外。
+ * 失效后果：无蓝牙（本就不需要）；WiFi 走 PCIe，与 uart8 无关，不受影响。
+ * 硬件侧可选：BT_REG_ON 不再被驱动拉高，模组 BT 核默认不启动；要彻底断电
+ *       在模组侧给 BT_REG_ON 加 10k 下拉即可，不必再动 DTS。 */
+&uart8 {
+	status = "disabled";
 };
 
-&sdio {
-	pinctrl-names = "default";
-	pinctrl-0 = <&sdiom1_pins>;
-	max-frequency = <150000000>;
-	no-sd;
-	no-mmc;
-	supports-sdio;
-	bus-width = <4>;
-	disable-wp;
-	cap-sd-highspeed;
-	cap-sdio-irq;
-	keep-power-in-suspend;
-	mmc-pwrseq = <&sdio_pwrseq>;
-	non-removable;
-	num-slots = <1>;
-	rockchip,default-sample-phase = <90>;
-	sd-uhs-sdr50;
-	sd-uhs-sdr104;
-	status = "okay";
+&wireless_bluetooth {
+	status = "disabled";
 };
 
-/* ③ 千兆口 1000BASE-T EEE
+/* ④ 千兆口 1000BASE-T EEE
  * 原厂状态：无此属性。
  * 补的依据：RTL8211F + stmmac 组合的固有缺陷 ——
  *   phy_init_eee(phy, !rx_clk_runs_in_lpi) 里 rx_clk_runs_in_lpi 在 dwmac-rk.c

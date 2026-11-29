@@ -27,7 +27,7 @@ GG/
 ├── extensions/a588-roceos.sh         # roceos 网页后台 + 更新防护（移植自 t68m-roceos.sh）
 ├── official-roceos.txt               # roceos 载荷 pin 唯一真源（CI 自动跟版改写）
 ├── tools/
-│   ├── board-parity-check.py         # A588 专属 DTB 判据（80 条，语义绑定 + 合成 DTB 自测 30/30）
+│   ├── board-parity-check.py         # A588 专属 DTB 判据（77 条，语义绑定 + 合成 DTB 自测 30/30）
 │   ├── factory-parity-audit.py       # 基线件 DTB vs 构建 DTB 全树语义审计（硬红必须 0）
 │   ├── reverify-factory.py           # 拿到原厂 DTB 后一条命令判断哪些结论要翻案（见 10.6）
 │   ├── pin-map-audit.py              # 引脚级逐脚对照（A 类漏接 / B 类挪用 / C 类功能错位）
@@ -55,12 +55,12 @@ GG/
 | SATA | **仅 1 路** `sata0@fe210000` | 出厂 DTB（fe220000/fe230000 均 disabled） |
 | USB | **USB 3.0 ×2（外置 A 座 `usbhost3_0` + OTG 口 `usbdrd3_0`，后者 `dr_mode=host` + `extcon=<&u2phy0>`）+ USB 2.0 排针 ×4**；DTS 里第三个 USB3 控制器 `usbdrd3_1` 无外部连接器，供 mini-PCIe 4G 模组。全树无 fusb302；**板上无 Type-C**，规格书与官网参数页全文均无此字样 | 定昌规格书 + 官网参数页 + 出厂 BSP dtsi + 本仓 DTB 逐控制器核对 |
 | 显示 | **HDMI OUT ×2（8K）+ HDMI-IN（4K）**已使能；`dp0`/`dp1` 控制器虽 `okay`，但规格书与官网均未列 DP 口，且与 USB3 共用 `usbdp_phy0/1` ⇒ 按「无 DP 口」理解；LVDS×1 / eDP×2 / MIPI DSI×1 硬件有接口但 DTS 未使能 —— **本项目不用（不接本地屏）**，见第六节 TODO-10 | 定昌规格书 + 出厂 DTB |
-| M.2 NVMe | **默认不可用**：原厂 BSP 用 `#if 0` 注释了 `pcie3x4@fe150000` 与 `pcie30phy@fee80000`（`dts:609-620`），两者均 `disabled`；要接 NVMe 须删掉该注释块重编 | 出厂 BSP dts 逐行 + DTB 实查 |
+| M.2 NVMe | **板上没有 M.2 座子（实板确认）**，所以原厂用 `#if 0` 注释掉 `pcie3x4@fe150000` 与 `pcie30phy@fee80000`（`dts:609-620`）是对的，两者 `disabled` 保持不动 | 实板确认 + 出厂 BSP dts 逐行 + DTB 实查 |
 | PMIC | RK806 单体，SPI2 attach（`/spi@feb20000/rk806single@0`） | 内核树 rk806-single.dtsi + 出厂 DTB |
 | RTC / 音频 | hym8563 / es8388 | 权威件 |
-| WiFi | **板载 BCM 系 SDIO 模组**（mmc@fe2d0000；出厂 `status="disabled"` 且无 `&sdio` 节点 ⇒ 出厂状态不可用，本仓 bring-up）。`wifi_chip_type` 逐字节保留 BSP 原串 `ap6275p` | 定昌 BSP + 出厂 DTB（`/pinctrl/sdio/sdiom1-pins` 已编进树）+ (2e+) 判据 |
+| WiFi | **板载 AP6275P = PCIe WiFi 模组（不是 SDIO）**：宿主 `pcie2x1l0@fe170000`（域 2，出厂就是 `okay`，带 `reset-gpios=GPIO1_PB4`(PERST#) 与 `rockchip,skip-scan-in-resume`）⇒ **出厂即可用，本仓不动**。`wifi_chip_type` 逐字节保留 BSP 原串 `ap6275p` | 模组手册（P=PCIe / S=SDIO）+ 出厂 DTB 控制器状态 + 蓝牙引脚反证（见 10.7） |
 | SYS LED | `work_led` = **GPIO3_B7 / ACTIVE_HIGH / heartbeat**（`/leds/work`，定义在 dtsi）。GPIO4_B0 在本板上是 `vcc5v0-host` 的 5V 使能，**不是** LED | 定昌 BSP dtsi `leds` 节点；本仓另有三份独立 dtsi 逐字节一致佐证 |
-| 4G | mini PCIe 座（走 USB 通道），宿主 `pcie2x1l0@fe170000` | 定昌 BSP + 出厂 DTB |
+| 4G | mini PCIe 座（**走 USB 通道**，`usbdrd3_1`）；该槽的 PCIe lane 是 `pcie2x1l2@fe190000`（域 4，出厂 `disabled`，保持不动） | 定昌 BSP + 出厂 DTB + 规格书 6.1.26 |
 | 风扇 | **接口只有电源，无 GPIO 使能、无转速反馈**：DTS 里不存在风扇节点（BSP 与出厂 DTB 均无），插上即常转，不可软件控制 | 规格书 V04 接口定义 + 出厂 DTB 全树无 `fan` |
 | 电源轨（GPIO 使能） | **出厂有两条 GPIO 使能的负载开关**：`vcc-3v8-4g`（GPIO3_B4，4G/mini-PCIe 3.8V）与 `vcc5v0-host`（GPIO4_B0，USB Host 5V），均 boot-on + always-on；`vcc-3v3-sd-s0` 是纯固定 3.3V（TF 卡，无 GPIO）。`fan-regulator` / `vcc3v3-pcie` 出厂确实没有，判据按「必须不存在」反向锁定 | 定昌 BSP dtsi/dts 逐行 + 基线 DTB 全树 |
 
@@ -179,7 +179,7 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 
 | # | 事项 | 怎么核对 | 判据落点 |
 |---|---|---|---|
-| 1 | **WiFi 实机验证**：DTS 已 bring-up（`&sdio` + `sdio_pwrseq`），但芯片型号未定（BSP 字符串 `ap6275p` vs 规格书 WiFi6，见第三节） | 刷镜像后 `dmesg \| grep -iE 'brcmfmac\|wlan'`（应见 `brcmfmac mmc2:xxx: Firmware loaded`）；`nmcli dev` 出 wlan0；再 `cat /sys/bus/sdio/devices/*/device` 读 chip id 定型号 | (2e+) 判据 12 条 + 扩展自检固件断言 |
+| 1 | **WiFi 实机验证**：模块为 AP6275P（PCIe），出厂 `pcie2x1l0` 已 okay，**DTS 不需要改**；只剩固件是否匹配 | `lspci -nn | grep -i 43ec`（应见 `14e4:449d` 一类 Broadcom PCIe WLAN）；`dmesg | grep -i brcmfmac` 应打印 `brcmfmac43752-pcie` 加载；`ip link` 出 wlan0 | (2e)/(2e+) 判据 + 镜像固件断言（`brcm/brcmfmac43752-pcie.bin`） |
 | 2 | **eth1 的 BDF**：udev 用推导值 `0003:31:00.0` | 实机 `dmesg | grep r8169` / `lspci | grep -i rtl8111`，与 udev 规则比对 | `dc-a588.csc` 的 udev 段 |
 | 3 | **DDR blob 可用性**：默认 v1.18 是否训练通过 | 上电看串口（uart2，1500000n8）；无输出 ⇒ 走 T68M 路线换 blob | `build.yml` (0) 段指纹断言收紧 |
 | 4 | **4G 模块枚举**：mini PCIe 4G 走 USB，落点主机控制器未知 | 插 4G 后 `lsusb`，确认 usb4g 规则是否需要补 | udev 段（v1 未加 usb4g） |
@@ -187,9 +187,9 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 | 6 | **首次真实产物 DTB 夹具**：把 CI 产出的 DTB 存入 `tools/tests/fixtures/`，自测从"合成"升级为"真件+字节篡改" | dtb job 产物 | `board-parity-check.py` selftest |
 | 7 | **HDMI-IN 采集栈**：v1 只保证节点使能，rkisp/rkcif 采集链路未调 | v4l2-ctl 实测 | v2 里程碑 |
 | 8 | **SYS LED**：`work_led` = GPIO3_B7 / ACTIVE_HIGH / heartbeat —— **⚠️ 该脚与触摸屏 RST 同脚**（规格书 6.1.15 与 DTS `gt911 reset-gpio` 都写 GPIO3_B7）。`i2c5` 出厂 disabled，眼下不冲突；一旦启用触摸，LED 会持续翻转触摸复位脚 | 上电后看板上 SYS 灯是否心跳闪烁；`cat /sys/class/leds/work/trigger` 应为 `[heartbeat]`。**若灯不亮 ⇒ 说明这块板的 LED 不在 GPIO3_B7**（dtsi 的 leds 是 RK 模板残留，见 10.7） | (2i) 判据 4 条 |
-| 11 | **GPIO 排针 IO1 与 WiFi 抢同一个脚**：规格书 6.1.16 标 IO1 = `GPIO3_A0`，而 `sdiom1_pins`（SDIO 6 根 = GPIO3_A0~A5）也用它，本仓增强②启用 `&sdio` 后 A0 归 WiFi | 若不用 WiFi 而要用 IO1 ⇒ 关 `&sdio`；两者不可兼得。`sdiom1` 的 A0 是 SDIO_CLK，无法只让出这一根 | `spec-pins-crosscheck.py` 报 ⚠️ |
+| 11 | ~~GPIO 排针 IO1 与 WiFi 抢同一个脚~~ —— **已关闭**：2026-11-30 撤回 `&sdio` bring-up（WiFi 实为 PCIe 的 AP6275P），`GPIO3_A0` 回到 IO1 空闲可用 | `spec-pins-crosscheck.py` 现报 IO1/IO2/IO3/IO4 全部 ✅ 空闲 | 判据 (2e+) 已反向锁定「sdio 主控必须 disabled」 |
 | 12 | **USB1(OTG) VBUS 使能脚二义性**：规格书 6.2 表写 `GPIO1-A4-D`，而 BSP 把 `GPIO1_A4` 用作 `rtl8111_isolate`（`pcie2x1l1` 的 pinctrl-0，上拉） | 实测：在 Linux 里 `gpioset` 翻转 GPIO1_A4，同时看 OTG 口 VBUS 电压与 `lspci` 里 RTL8111 是否掉链路。谁响应，规格书 6.2 表就对应哪一边 | `spec-pins-crosscheck.py` 报 ⚠️ |
-| 13 | **ADC1 被音量键占用**：规格书 6.1.14 的 ADC1 是 4pin 口第 1 脚（模拟输入），但 dtsi 的 `adc-keys` 用 `saradc ch1` 做 vol-up/vol-down | 外部往 ADC1 加电压会误触发音量键。若要用外部 ADC，需把 `adc_keys` 置 `disabled` 释放 ch1 | `spec-pins-crosscheck.py` 报 ℹ️ |
+| 13 | **ADC1 被音量键占用**：规格书 6.1.14 的 4pin 口第 1 脚 = ADC1（1.8V 模拟输入），而 dtsi 的 `adc-keys` 占 `saradc ch1`，把不同电压解成 vol-up/vol-down/menu/back。**这块板只有电源键、升级&复位键、BOOT 键三种（规格书按键表），没有音量/菜单/返回键 ⇒ `adc-keys` 是 RK 参考板模板残留** | 外部往 ADC1 加电压会被解成按键。若要用外部 ADC，把 `adc_keys` 置 `disabled` 释放 ch1，功能上无损失（那四个键不存在） | `spec-pins-crosscheck.py` 报 ℹ️ |
 | 9 | **风扇**：接口无 GPIO 使能（出厂 DTS 无 fan 节点） | 插 5V 风扇应上电即转、无法软件调速；若实测不转 ⇒ 接口本身需查硬件，与 DTS 无关 | 判据 (2j) 反向断言 |
 | 10 | ~~屏与摄像头接口未使能~~ —— **本项目不需要（无显示/视觉需求）**：LVDS×1、eDP×2、MIPI DSI×1、双 MIPI 摄像头在原厂 DTS 里全是 `disabled` | 业主已确认本机不使用本地屏与摄像头，输出走 HDMI；这四项不作交付要求。将来要用再从 RK3588 EVB 参考 DTS 搬屏参与 sensor 配置 | 不排期 |
 
@@ -220,9 +220,9 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 |---|---|---|
 | Release 发布后自证报红，但资产其实齐全（r6） | 回读用带目录的 `build/output/images/x.img.sha` 去比资产 basename | 逐件取 `basename` 比对；三用例干跑（含逐字节复现原错误）验证 |
 | 构建 4m33s 挂掉：`Bare repo worktree gitdir not found` + `exit 43`（run 46261130264 / r8） | 缓存了 worktree（`cache/sources`）却漏掉其指针目标（`cache/git-bare`）；框架检出无自愈分支 | **移除全部 actions/cache**（含 binfmt 镜像缓存）+ 干净状态断言 + 结论写入工作流文件头 |
-| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 80 条判据 |
+| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 77 条判据 |
 | 同方案 H88K 固件 1.4G、DC 仅约 800M | `BOARD_FIRMWARE_INSTALL="-full"` 拉入 `armbian-firmware-full`（1.2GB） | HH 仓改为空值走精简 `armbian-firmware`（923MB），与官方 minimal 口径一致 |
-| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；80 条判据正向断言 + 原厂审计白名单注明依据 |
+| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；77 条判据正向断言 + 原厂审计白名单注明依据 |
 | DTS 基线三次翻车，白跑三轮构建（2026-11-29） | ① 先把 EVB7 公版 DTB 当出厂真值（`model` 都不是本板）；② 换成第三方适配版的孤立 DTS 片段，它把 LED 覆写成 GPIO4_B0、删了 4G/USB 电源轨、还塞了板上没有的 fusb302；③ 最终以定昌 BSP 内核树为准 | 三轮全部推翻重写；`pin-map-audit.py` 逐脚对照 + 正反断言 + `reverify-factory.py` 挡"自己验自己"；详见第十节 |
 | dtb 快验报 350 条硬红，本地同命令 0 条（run 46271662688） | 快验那条手写 `dtc` 漏了 `-@`，丢 348 个 `/pinctrl/*` 组；此前对照件是 EVB7 也缺组，两边对等所以一直没暴露 | 快验 `dtc` 补 `-@`；审计工具加"节点数骤降"体检；详见 10.5 |
 
@@ -264,17 +264,17 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 ### 10.3 当前对齐结果（本仓 vs 基线 DTB）
 
 ```
-[audit] 原厂 1536 节点 vs 本仓 1537 节点
-[结论] ✅ 硬红 0，bring-up 3，属性差异 0，仅原厂 0，仅本仓 0
+[audit] 原厂 1536 节点 vs 本仓 1536 节点
+[结论] ✅ 硬红 0，bring-up 1，属性差异 0，仅原厂 0，仅本仓 0
 ```
 
 | 维度 | 结果 |
 |---|---|
-| 节点 | 仅原厂 **0**；本仓多 1 个实体节点（`/sdio-pwrseq`）+ 1 个 `__symbols__` |
+| 节点 | 仅原厂 **0**；本仓多 **0** 个实体节点（`/sdio-pwrseq` 已随 SDIO bring-up 一并撤回） |
 | 属性 | 原厂使能节点的属性**逐项一致**；唯一差异 `eee-broken-1000t` 是本仓声明的增强，已在属性白名单登记 |
-| 引脚 | A 类（该接没接）**0**；B 类（新增/挪用）**0**；C1 类（功能错位）**0**；C2 类 1（`GPIO0_C4` 同脚复用，已在 `EXPECTED_REUSE` 登记依据） |
-| 板级判据 | **80/80**，判据自测 **30/30** |
-| 白名单 | 节点级 0 条、前缀级 0 条、属性级 1 条 —— 换基线后把旧基线时期的几十条豁免**全部清空**（留着只会掩盖真差异） |
+| 引脚 | A 类（该接没接）**0**；B 类（新增/挪用）**0**；C1 类（功能错位）**0**；C2 类 **0**（`GPIO0_C4` 的 pwrseq 复用已随 SDIO 撤回） |
+| 板级判据 | **77/77**，判据自测 **30/30** |
+| 白名单 | 节点级 **2 条**（`/wireless-bluetooth`、`/serial@febb0000`：本项目不用蓝牙，有意关闭原厂使能节点，逐条写明理由）、前缀级 0 条、属性级 1 条（`eee-broken-1000t`） |
 
 ### 10.4 四道门（改 DTS 后必须全过，CI 已按此编排）
 
@@ -297,8 +297,8 @@ python3 tools/spec-pins-crosscheck.py build/board.dtb
 ```
 
 前 ①~③ 都是「本仓 vs 基线」，**基线错则三道门一起错**。④ 用官方规格书的逐脚定义表
-直接对 DTB 求值，是唯一能发现「基线本身与实物不符」的一道。已登记的 3 处已知取舍
-写在脚本 `SPEC_PINS` 的 `known` 字段；`--strict` 可把它们也当红，用于定期复核白名单。
+直接对 DTB 求值，是唯一能发现「基线本身与实物不符」的一道。已登记的 2 处已知取舍
+（OTG VBUS 脚二义、CAM4 SYNC1 被摄像头供电占）写在脚本 `SPEC_PINS` 的 `known` 字段；`--strict` 可把它们也当红，用于定期复核白名单。
 
 ### 10.5 编译 DTB 必须带 `-@`（这条踩过）
 
@@ -329,7 +329,7 @@ DTB**，所以「本仓与出厂一致」的成立范围必须写清楚。采用
 | 结论 | 独立证据 | 依赖基线 | 若基线错 |
 |---|---|---|---|
 | 风扇接口只有电源、无 GPIO 控制 | 规格书 V04 接口定义（只有 VCC/GND） | 否 | 不受影响 |
-| 板载 WiFi 走 SDIO 不走 PCIe | 三个 PCIe 已被 mini-PCIe 座 / RTL8111 / `#if 0` 占满 | 否 | 不受影响 |
+| 板载 WiFi 走 **PCIe** 不走 SDIO | ① 模组型号 AP6275P：P=PCIe（同系列 AP6275S 才是 SDIO 3.0）；② 出厂 DTB 里 `pcie2x1l0@fe170000` 就是 `okay`，带 PERST# 与 `skip-scan-in-resume`；③ 反证：SDIO m1 要 A0~A5 六根，而原厂蓝牙 uart8_m1 已占 A2~A5，同一 PCB 不可能两者都在 | 否 | 不受影响（若实机无 wlan0，按 10.7 的复核路径改回 SDIO 并同时关蓝牙） |
 | 网口 RGMII 引脚 / EEE 修复 | 与基线件、EVB7 三方一致；实机网络栈已验证 | 否 | 不受影响 |
 | SYS LED = `GPIO3_B7` / ACTIVE_HIGH / `heartbeat` | 三份独立 dtsi（本基线、unifreq 存档、本仓）逐字节一致 | 部分 | LED 不亮或状态显示错 |
 | `vcc-3v8-4g` / `vcc5v0-host` 两条 GPIO 轨存在 | 同上三份一致；引脚与规格书 4G/USB 供电相符 | 部分 | 4G 模组或 USB Host 口不上电 |
@@ -380,16 +380,18 @@ cat /sys/firmware/fdt > /tmp/factory.dtb
 规格书第六章的逐脚表覆盖全部对外连接器，对 DTS 而言**比原理图更直接**——原理图多的
 只是内部网络（HUB 型号、屏供电跳线拓扑），不影响设备树。
 
-**这一道门抓出 3 处冲突，是前三道门永远看不到的**：
+**这一道门抓出 3 处冲突，其中 1 处已在 2026-11-30 关闭**：
 
 | # | 规格书说 | DTB 实际 | 性质 |
 |---|---|---|---|
-| 1 | GPIO 排针 **IO1 = GPIO3_A0**（6.1.16） | `/mmc@fe2d0000` 的 `sdiom1-pins` 占 A0（SDIO_CLK） | **真实资源冲突**：本仓增强②启用 WiFi 后，IO1 归 SDIO。二者不可兼得 |
+| 1 | GPIO 排针 **IO1 = GPIO3_A0**（6.1.16） | ~~`sdiom1-pins` 占 A0~~ → 现为**空闲**（SDIO bring-up 已撤回） | ~~真实资源冲突~~ **已关闭**：`spec-pins-crosscheck.py` 现报 IO1 ✅ |
 | 2 | **USB1(OTG) VBUS = GPIO1-A4-D**（6.2） | `/pcie@fe180000` 的 `rtl8111-isolate` 占 GPIO1_A4（上拉） | **二义性**：同一根脚两个身份。需实测（翻转 A4 看是 OTG 供电变还是网卡掉链路） |
 | 3 | CAM4 同步 **SYNC1 = GPIO2_C4**（6.1.10） | `/vcc-mipidcphy0-regulator` 占 GPIO2_C4 | 摄像头本项目不用，仅留档 |
 
-另有 1 处**非冲突但要留意**：规格书 ADC1（4pin 口第 1 脚）与 dtsi 的 `adc-keys`
-（音量键，`saradc ch1`）共用同一通道 —— 外部往 ADC1 加电压会误触发音量键。
+另有两处**不在规格书表内、但同样要留意**：
+
+1. 规格书 ADC1（4pin 口第 1 脚）与 dtsi 的 `adc-keys`（音量键，`saradc ch1`）共用同一通道 —— 外部往 ADC1 加电压会误触发音量键。
+2. ~~开 WiFi 会顶掉蓝牙 RTS~~ —— **已关闭**：撤回 SDIO 后不存在争用，且蓝牙已整体关闭。顺带更正一处判读：`uart8_m1` 的 TX/RX/CTS/RTS 分别占 **A3/A2/A5/A4**，也就是说蓝牙四条线把 SDIO m1 的 D2/D3/CLK/CMD 全覆盖了 —— 这正是「本板 WiFi 不可能是 SDIO」最硬的反证。
 
 **顺带把 6.2 表解出来的两件事写进文档**（此前只能靠推理）：
 
@@ -412,7 +414,40 @@ cat /sys/firmware/fdt > /tmp/factory.dtb
 | TTL 串口 | 串口 0 / 3 / 7 = `ttyS0/3/7` | `uart0` / `uart3` / `uart7` ✅ |
 | 背光 PWM | 0–5V 输出 | `pwm14` m0 = GPIO3_C2 ✅ |
 | CAN | CANH/CANL 4pin | `can0` okay ✅（收发器在板上，座子存在）|
-| 4G | 52P mini-PCIe，EC20 / ME909S | `pcie2x1l0` + `usbdrd3_1` ✅ |
+| 4G | 52P mini-PCIe，EC20 / ME909S | `usbdrd3_1`（USB 通道）+ `pcie2x1l2`（PCIe lane，出厂 disabled）✅ |
 
 > **这一节的意义**：前六节证明"我们和基线一致"，本节证明"规格书和我们一致"。
 > 两条线交叉，才敢说这台机器的接口是对的。任何一条单独成立都不够。
+
+### 10.8 WiFi 是 PCIe、蓝牙已关闭（2026-11-30；这一条推翻了 11-29 的 SDIO 增强）
+
+**结论**：板载 WiFi 走 **PCIe**，出厂 `pcie2x1l0@fe170000` 就是 `okay`，DTS 不需要为 WiFi 做任何事；
+本仓原「增强②」（`&sdio` + `sdio_pwrseq`）**已撤回**；蓝牙按项目需求**关闭**（原厂是 okay）。
+
+为什么必须撤回（三条独立证据，任一条都足以推翻原判断）：
+
+1. **型号即接口**：BSP 里的 `wifi_chip_type="ap6275p"`，AP6275 系列里 **P = PCIe、S = SDIO 3.0**
+   （同一颗 BCM43752，两种封装接口）。官方固件名也分成 `brcmfmac43752-pcie.bin` / `-sdio.bin` 两套。
+2. **出厂 DTB 自己说了**：三个 2x1 控制器是 `l0@fe170000`（域 2，`okay`，带 `reset-gpios=GPIO1_PB4`
+   与 `rockchip,skip-scan-in-resume`）、`l1@fe180000`（域 3，RTL8111）、`l2@fe190000`（域 4，`disabled`，
+   给 mini-PCIe 4G 座留的 PCIe lane，4G 实际走 USB）。`skip-scan-in-resume` 是 Rockchip WiFi-PCIe 的专用写法。
+3. **反证最硬**：`uart8_m1` 把蓝牙的 TX/RX/CTS/RTS 放在 **GPIO3_A3 / A2 / A5 / A4**，而 SDIO m1 要
+   **A0~A5 六根全占**。原厂把 `uart8` 设成 `okay` 并启用流控，说明 A2~A5 已接给 BT UART ——
+   同一块 PCB 上不可能再把这四根接给 SDIO。所以本板 WiFi 只可能是 PCIe。
+
+另外，「`/pinctrl/sdio/sdiom1-pins` 出厂在树里」**不能**当证据：SoC 的 pinctrl dtsi 是全量编入的，
+348 个引脚组无论用不用都在。
+
+**改动**（都在增强段，原厂 887 行未动）：
+
+```dts
+&uart8            { status = "disabled"; };   /* 蓝牙 UART 主机侧 */
+&wireless_bluetooth { status = "disabled"; };  /* bluetooth-platdata */
+```
+
+**收益**：释放 `GPIO3_A2/A3/A4/A5` 与 `GPIO0_C6/C5/A0`；`GPIO3_A0`（排针 IO1）从「被 SDIO_D0 占」
+变回**空闲可用**，可拿去做硬盘活动灯；少一个常驻驱动。**代价**：无蓝牙（本项目不需要）。
+`BT_REG_ON` 不再被拉高，模组 BT 核默认不启动；要彻底断电在模组侧加 10k 下拉即可。
+
+**如果实机证明我错了**（`lspci` 看不到 Broadcom、`dmesg` 无 `brcmfmac43752-pcie`、也没有 wlan0）：
+把 `&sdio` + `sdio_pwrseq` 段恢复，**同时**保留蓝牙关闭（两者抢同一组脚，不能共存）。

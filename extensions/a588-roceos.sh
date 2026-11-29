@@ -4,8 +4,8 @@
 #
 # 移植自 T68M 线 extensions/t68m-roceos.sh（已实机验证），改动仅三处：
 #   ① 函数名/提示换 a588 前缀；② WiFi 固件段保留（载荷内的 aic8800 目录无害，
-#      本板 WiFi 为 BCM 系 SDIO 板载模组（型号待实机确认），驱动 brcmfmac（BRCMFMAC=m），固件由
-#      armbian-firmware 提供，镜像内断言见下方自检段）；
+#      本板 WiFi 为 AP6275P = PCIe 模组（不是 SDIO），驱动 brcmfmac（BRCMFMAC=m）走 PCIe，
+#      固件 brcm/brcmfmac43752-pcie.* 由 armbian-firmware 提供）；
 #   ③ 其余逻辑（服务启用手法、更新防护、ttyFIQ0 收尾）逐行同源。
 #
 # 为什么用扩展 + post_post_debootstrap_tweaks 这个早期钩子：
@@ -64,11 +64,12 @@ function post_post_debootstrap_tweaks__a588_roceos() {
 	rm -f "${SDCARD}/etc/nginx/sites-enabled/default"
 
 	# ── 载荷内置固件目录（如有）──────────────────────────────────
-	# 本板 WiFi = BCM 系 SDIO 板载模组（型号待实机确认；BSP 串 ap6275p），
-	# 驱动 brcmfmac（内核 BRCMFMAC=m），按 SDIO CIS 自动匹配固件。
+	# 本板 WiFi = 板载 AP6275P（P=PCIe 版，宿主 pcie2x1l0），**不走 SDIO**；
+	# 驱动 brcmfmac（内核 BRCMFMAC=m）以 PCIe 方式枚举，按 vendor/device 匹配固件。
 	# 固件三件套由 armbian-firmware（源自 armbian/firmware 仓库）提供：
-	#   brcm/brcmfmac43455-sdio.bin + .clm_blob + .txt（通用 nvram）。
-	# 下面自检段对三件逐个断言——缺任一 WiFi 都不会起来，必须当场红。
+	#   brcm/brcmfmac43752-pcie.bin + .clm_blob + .txt
+	# 注意：曾按 43455-sdio 写（错，那是 SDIO 模块的固件）；实机 lspci 见 Broadcom
+	# 而 dmesg 报 "Direct firmware load ... failed" 时，先查这三个文件在不在。
 	if [[ -d "${stage}/lib/firmware/aic8800" ]]; then
 		mkdir -p "${SDCARD}/lib/firmware"
 		cp -a "${stage}/lib/firmware/aic8800" "${SDCARD}/lib/firmware/"
