@@ -136,7 +136,6 @@ PROP_PREFIX_WHITELIST = {
     ("/usbdrd3_0", None): "dwc3 quirk 树版本差异",
     ("/vop@fdd90000", None): "VOP 显示控制器树版本差异（时钟表/OPP 引用）",
     ("/vdpu@fdb50400", None): "编解码树版本差异（disable-auto-freq 为新树属性）",
-    ("/vepu@fdb50000", None): "编解码树版本差异",
     ("/vcc3v3-lcd0-n", None): "MIPI LCD 电源（本板无屏，节点无实效）",
     ("/wireless-wlan", "pinctrl-0"): "本仓 bring-up 增补 wifi_enable_h（sdio_pwrseq 复用组，同 GPIO0_C4 脚）",
     ("/wireless-bluetooth", None): "蓝牙 pinctrl 引用同组不同 phandle / 树版本差异",
@@ -187,11 +186,50 @@ def norm(val, phandles, prop=""):
             # pinctrl-0 值为纯 phandle 列表，逐 cell 解析成节点路径
             return ("refcells", tuple(phandles[c] if c in phandles else c
                                       for c in cells))
+        # rockchip,pins：每 4 格一组 <bank pin func &pinconf>，末格是 pinconf 引用。
+        # 不归一化会把 phandle 编号偏移（385 vs 386）误报成"引脚定义不同"——
+        # 471 组一次全红。引脚本体只在第 1~3 格，必须逐格保住。
+        if prop == "rockchip,pins" and len(cells) % 4 == 0:
+            out = []
+            for i in range(0, len(cells), 4):
+                bank, pin, func, ref = cells[i:i + 4]
+                out += [bank, pin, func,
+                        phandles.get(ref, ref) if isinstance(phandles.get(ref), str) else ref]
+            return ("cells", tuple(out))
+        # gpio-ranges：每 4 格一组 <&ctrl gpio_off pin_base count>，首格是控制器引用
+        if prop == "gpio-ranges" and len(cells) % 4 == 0:
+            out = []
+            for i in range(0, len(cells), 4):
+                ref = cells[i]
+                out += [phandles.get(ref, ref) if isinstance(phandles.get(ref), str) else ref]
+                out += list(cells[i + 1:i + 4])
+            return ("cells", tuple(out))
         is_ref = (prop in REF_PROPS_EXACT)
         if is_ref and cells and cells[0] in phandles:
             return ("refcells", (phandles[cells[0]],) + tuple(cells[1:]))
         return ("cells", tuple(cells))
     return ("raw", val)
+
+
+def cells_semantic_equal(fc, oc, fph, oph):
+    """逐 cell 语义比较：数值不同时，若两边分别能解析成**同一个节点路径**，
+    则视为等价（phandle 编号偏移，非硬件定义差异）。
+
+    背景：本仓比原厂多几个 bring-up 节点，dtc 分配 phandle 的顺序整体后移，
+    会出现"原厂 313 / 本仓 314"这种成片差异。它们在语义上指向同一节点，
+    不算差异；但普通数字（引脚号、倍频）不会被误放过——因为要求两边都能
+    在各自 phandles 表里解析，且解析结果字符串完全相同。
+    """
+    if len(fc) != len(oc):
+        return False
+    for a, b in zip(fc, oc):
+        if a == b:
+            continue
+        pa, pb = fph.get(a), oph.get(b)
+        if isinstance(pa, str) and pa == pb:
+            continue
+        return False
+    return True
 
 
 def status_of(nodes, path):
@@ -249,6 +287,15 @@ def audit(factory, ours):
                     fv = norm(fprops[prop], fph, prop) if prop in fprops else None
                     ov = norm(oprops[prop], oph, prop) if prop in oprops else None
                     if fv != ov:
+                        # 再给一次机会：纯 phandle 编号偏移（语义同目标）不算差异
+                        if (fv and ov and fv[0] == "cells" and ov[0] == "cells"
+                                and cells_semantic_equal(fv[1], ov[1], fph, oph)):
+                            continue
+                        # refcells：首格已是路径，剩余数字同样允许 phandle 偏移
+                        if (fv and ov and fv[0] == "refcells" and ov[0] == "refcells"
+                                and fv[1] and ov[1] and fv[1][0] == ov[1][0]
+                                and cells_semantic_equal(fv[1][1:], ov[1][1:], fph, oph)):
+                            continue
                         prop_diffs.append((p, prop, fv, ov))
             else:
                 why = wl_reason(p)
@@ -288,6 +335,17 @@ def main(argv):
         return 2
 
     print("[audit] 原厂 %d 节点 vs 本仓 %d 节点" % (nf, no))
+
+    # ── 编译参数体检：dtc 不加 -@ 会把 pinctrl 里 /omit-if-no-ref/ 的组整段丢掉
+    #    （本仓从 1539 节点掉到 1143，一次性假红 300+ 条）。这条必须在看硬红之前提示，
+    #    否则会误判成"本仓大面积缺节点"。RK 内核 Makefile 的 DTC_FLAGS 自带 -@。
+    _pinctrl_missing = sum(1 for p, _ in hard if p.startswith("/pinctrl/"))
+    if _pinctrl_missing >= 50:
+        print("\n⚠️  体检：本仓 DTB 缺 %d 个 /pinctrl/* 组 —— 几乎可以断定 dtc 没加 -@。"
+              % _pinctrl_missing)
+        print("    vendor 树的 pinctrl 组带 /omit-if-no-ref/ 标记，未加 -@ 时未引用的组会被"
+              "整段丢弃（节点数 1539→1143）。请用 dtc -@ 重编后再审：")
+        print("    dtc -@ -I dts -O dtb -o ours.dtb ours.dts.pre")
 
     print("\n── ① 硬红：原厂使能节点被改/丢（必须为 0）──")
     if hard:

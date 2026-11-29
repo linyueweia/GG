@@ -10,8 +10,10 @@
 #               改两处 pin 并推送。下游 build checkout 到**刚推的提交**。
 #               （注意：只在官方出新版时才发「roceos 载荷」release，不是每次构建都发）
 #   ③ dtb     ：只编板级 DTS 的快验。红了不开整机；
-#               判据与镜像自证同一口径（dts-lint + board-parity-check 79 条
-#               + factory-parity-audit 原厂全树硬红 0）。
+#               判据与镜像自证同一口径（dts-lint + board-parity-check 75 条
+#               + factory-parity-audit 定昌出厂全树硬红 0 + pin-map-audit 逐脚）。
+#               审计对象是 a588/factory/rk3588-dc-a588.dtb（定昌 BSP 交付件），
+#               不是 docs-ref/extracted.dts（那是 EVB7 公版，2026-11-29 翻案）。
 #               放行条件：auto / dtb / build 三种入口都跑——task=build 也曾跳过，
 #               等于「只构建」绕过 DTS 防线（2026-11-29 修）。
 #   ④ build   ：整机构建 + 产物上传 + 镜像自证 + **自动发布固件 GitHub Release**
@@ -208,7 +210,7 @@ jobs:
   dtb:
     name: DTB 快验（只编板级 DTS + 板级判据）
     # 只要会走到构建，就必须先过这道门：auto（全链）/ dtb（单独快验）/ build（只构建）
-    # 三种入口都跑。历史坑：task=build 曾跳过本 job，等于「只构建」时 79 条判据
+    # 三种入口都跑。历史坑：task=build 曾跳过本 job，等于「只构建」时 75 条判据
     # （含 gmac0 PHY 的 eee-broken-1000t 断言）一条都没跑，构建前失去 DTS 防线。
     if: |
       (github.event_name != 'workflow_dispatch' || inputs.task == 'auto' || inputs.task == 'dtb' || inputs.task == 'build')
@@ -273,20 +275,36 @@ jobs:
           ls -l /tmp/rk3588-dc-a588.dtb
           md5sum /tmp/rk3588-dc-a588.dtb
 
-      - name: 板级 DTB 断言（79 条，判据 = tools/board-parity-check.py）
+      - name: 板级 DTB 断言（75 条，判据 = tools/board-parity-check.py）
         run: |
           set -e
           python3 a588/tools/board-parity-check.py /tmp/rk3588-dc-a588.dtb
 
-      - name: 原厂地面真相全树审计（factory-parity-audit，硬红必须为 0）
-        # 原厂 DTB（板上实机 dump）重编回二进制，与本仓构建产物做
-        # 逐节点/逐属性语义对齐；任何"原厂使能但本仓丢失/变体"的点直接红。
-        # 已知树代差异（Armbian rkr5.1 vs 出厂 Android BSP）与权威件豁免
-        # 逐条记录在工具白名单内，审计报告可复核。
+      - name: 出厂权威件指纹校验（防误替换；换真值必须同步改 SHA256SUMS）
         run: |
           set -e
-          dtc -I dts -O dtb -o /tmp/factory.dtb a588/docs-ref/extracted.dts
-          python3 a588/tools/factory-parity-audit.py /tmp/factory.dtb /tmp/rk3588-dc-a588.dtb
+          cd a588/factory
+          sha256sum -c SHA256SUMS
+
+      - name: 定昌出厂 DTB 全树审计（factory-parity-audit，硬红必须为 0）
+        # 权威件 = a588/factory/rk3588-dc-a588.dtb（定昌 BSP 交付件，model="DCZTL DC A588"）；
+        # 其 dts 重编产物与本 dtb 属性差异 0，同源自证见 factory/README.md。
+        # 历史坑（2026-11-29）：曾用 docs-ref/extracted.dts 当"原厂地面真相"，
+        # 而它实际是 EVB7 公版（model="Firefly roc-rk3399-pc PLUS"），据此补的
+        # 5 条 regulator 与 LED 换脚全部是错的 —— 审计对象必须是本板出厂件。
+        run: |
+          set -e
+          python3 a588/tools/factory-parity-audit.py \
+              a588/factory/rk3588-dc-a588.dtb /tmp/rk3588-dc-a588.dtb
+
+      - name: 引脚级逐脚对照（pin-map-audit：A 类漏接 / C1 类功能错位必须为 0）
+        # 节点级审计发现不了"同一功能被挪到别的脚"，本步按 (bank,pin) 逐脚比。
+        # B 类（本仓新脚）与 C2 类（同脚复用）只报告，人读 log 判断是否有据。
+        run: |
+          set -e
+          python3 a588/tools/pin-map-audit.py --selftest
+          python3 a588/tools/pin-map-audit.py \
+              a588/factory/rk3588-dc-a588.dtb /tmp/rk3588-dc-a588.dtb
 
       - name: 上传 DTB（本机可复核，也是整机构建的对照件）
         uses: actions/upload-artifact@v4
@@ -522,9 +540,9 @@ jobs:
           ls -l /mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
           md5sum /mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
 
-          # ── 全部 DTB 断言：单点化到 tools/board-parity-check.py（79 条，语义绑定）──
+          # ── 全部 DTB 断言：单点化到 tools/board-parity-check.py（75 条，语义绑定）──
           DT=/mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
-          echo "--- DTB 自证（判据 = tools/board-parity-check.py，共 79 条）---"
+          echo "--- DTB 自证（判据 = tools/board-parity-check.py，共 75 条）---"
           python3 a588/tools/board-parity-check.py "$DT" \
             || { echo "!! DTB 自证失败（见上面逐条 ❌）"; exit 1; }
 
@@ -770,7 +788,7 @@ jobs:
             echo "| 镜像 | \`$IMGBASE\`（$SIZE 字节） |"
             echo "| 构建框架 | jjm2473/armbian-easepi @ easepi-v26.02（上游指纹 \`${UP_SHA}\`） |"
             echo "| roceos 载荷 | v${ROCEOS_V}（official-roceos.txt pin） |"
-            echo "| 自证 | DTB 79 条判据全绿 + 镜像引导/分区/网络栈/更新防护/roceos 全链自证通过 |"
+            echo "| 自证 | DTB 75 条判据全绿 + 镜像引导/分区/网络栈/更新防护/roceos 全链自证通过 |"
             echo "| 校验 | \`${IMGBASE}.sha\`（.img.xz，下载后 \`sha256sum -c\` 用它）/ \`${IMGBASE%.xz}.sha\`（压缩前 .img 留档） |"
             echo ""
             echo "### 刷机"

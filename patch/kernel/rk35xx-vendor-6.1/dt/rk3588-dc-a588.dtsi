@@ -486,16 +486,11 @@
 	status = "okay";
 };
 
-/* 编码器 VPU 与真随机数：板上实际运行 DTB 两者均为 okay（extracted.dts 地面真相），
- * 权威件（Armbian 底稿）未启用 —— 此处按板上真值补齐。 */
-&vepu {
-	status = "okay";
-};
-
-&rng {
-	status = "okay";
-};
-
+/* 不启用 &vepu / &rng：定昌出厂 DTB 两者均 status="disabled"
+ *   /vepu@fdb50000 (rockchip,vpu-encoder-v2) = disabled
+ *   /rng@fe378000  (rockchip,trngv1)        = disabled
+ * 编码走 rkvenc-core（&rkvenc0/1，出厂 okay），随机数走 ARMv8 RNDR 指令，
+ * 无需 trng 节点。此处保持出厂原值，不擅自使能。 */
 &vdpu_mmu {
 	status = "okay";
 };

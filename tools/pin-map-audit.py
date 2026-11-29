@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""引脚级全树对照（出厂 DTB ↔ 本仓 DTB）。
+
+为什么需要它：factory-parity-audit.py 按【节点】比属性，能发现"节点丢/属性改"，
+但发现不了"同一个功能被挪到了别的脚"或"这个脚现在没人管了"这类**引脚错位**
+——2026-11-29 的 work_led（出厂 GPIO3_B7 → 本仓 GPIO4_B0）就是这么漏过去的。
+
+本工具做三件事，全部按 (bank,pin) 归一，不依赖宏写法：
+
+  A. 出厂有 GPIO 消费者、本仓没有         → 漏配（该脚悬空）
+  B. 本仓有、出厂没有                     → 新增/挪用（须有据）
+  C. 同 pin 两边用途不同                  → 功能错位（最高危）
+
+用法：
+  pin-map-audit.py <出厂.dtb> <本仓.dtb>
+  pin-map-audit.py --selftest
+
+退出码：0 = A 类 0 且无 C 类功能错位；1 = 存在「出厂脚悬空」或「同脚被换用途」。
+B 类（本仓新脚）与 C 类的「同脚复用」只报告不判红 —— 本板无屏/无摄像头等
+合理差异很多，需人工判读；但**出厂原有消费者被移除**一定判红。
+"""
+import importlib.util
+import os
+import sys
+
+_dir = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location("bpc", os.path.join(_dir, "board-parity-check.py"))
+_bpc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_bpc)
+
+BANK = {
+    "/pinctrl/gpio@fd8a0000": 0, "/pinctrl/gpio@fec20000": 1,
+    "/pinctrl/gpio@fec30000": 2, "/pinctrl/gpio@fec40000": 3,
+    "/pinctrl/gpio@fec50000": 4,
+}
+LET = "ABCD"
+# 非 GPIO 消费的引用类属性（中断/时钟/复位等，形状与 gpio 三格相同，必须排除）
+SKIP = {
+    "clocks", "interrupts", "interrupts-extended", "interrupt-parent", "phys",
+    "power-domains", "resets", "reset-names", "assigned-clocks",
+    "assigned-clock-rates", "clock-names", "dma-names", "pinctrl-names",
+    "pinctrl-0", "pinctrl-1", "pinctrl-2", "pinctrl-3", "phandle", "reg",
+    "io-channels", "io-channel-names", "pwms", "dmas", "mboxes",
+}
+# 只认这几种合法 flag（ACTIVE_HIGH=0/LOW=1、IRQ_TYPE_EDGE_RISING=1 等）
+FLAGS = {0, 1, 2, 4, 8}
+
+
+def pn(bank, pin):
+    return "GPIO%d_%s%d" % (bank, LET[pin // 8], pin % 8)
+
+
+def tables(dtb):
+    nodes, ph, _ = _bpc.parse_fdt(dtb)
+    gpio = {}
+    for path, props in nodes.items():
+        for prop, val in props.items():
+            if prop in SKIP:
+                continue
+            try:
+                c = _bpc.cells(val)
+            except Exception:
+                continue
+            for i in range(len(c) - 2):
+                t = ph.get(c[i])
+                if t not in BANK:
+                    continue
+                pin, flag = c[i + 1], c[i + 2]
+                if 0 <= pin < 32 and flag in FLAGS:
+                    gpio.setdefault((BANK[t], pin), set()).add("%s::%s" % (path, prop))
+    return gpio
+
+
+def compare(ref, our):
+    a = {k: v for k, v in ref.items() if k not in our}
+    b = {k: v for k, v in our.items() if k not in ref}
+    c = {k: (ref[k], our[k]) for k in ref if k in our and ref[k] != our[k]}
+    return a, b, c
+
+
+def main(argv):
+    if len(argv) == 2 and argv[1] == "--selftest":
+        # 合成两棵最小树：出厂 LED 在 GPIO3_B7，本仓挪到 GPIO4_B0 → 必须报 C
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="pinmap-")
+        def mk(led_bank_ph, led_pin, node="/leds/work"):
+            tree = {
+                "/": {},
+                "/pinctrl": {},
+                "/pinctrl/gpio@fec40000": {"phandle": _bpc._p32(0x06)},
+                "/pinctrl/gpio@fec50000": {"phandle": _bpc._p32(0x02)},
+                "/leds": {},
+                node: {"gpios": _bpc._p32(led_bank_ph, led_pin, 0)},
+            }
+            p = os.path.join(tmp, "t%d%s.dtb" % (led_pin, node.replace("/", "_")))
+            open(p, "wb").write(_bpc.build_dtb(tree))
+            return p
+        f = tables(mk(0x06, 15))   # 出厂 GPIO3_B7
+        o = tables(mk(0x02, 8))    # 本仓 GPIO4_B0
+        a, b, cc = compare(f, o)
+        # 换脚 = 出厂脚消失（A）+ 本仓新脚（B）；C 只在"同脚换用途"时出现
+        ok1 = (len(a) == 1 and len(b) == 1 and not cc)
+        # 同脚换消费者：出厂 /leds/work，本仓改成 /leds/aux ⇒ C1 必须 = 1
+        a2, b2, cc2 = compare(tables(mk(0x02, 8, "/leds/work")),
+                             tables(mk(0x02, 8, "/leds/aux")))
+        c_shift2 = {k: v for k, v in cc2.items() if not v[0] <= v[1]}
+        ok2 = (not a2 and not b2 and len(c_shift2) == 1)
+        ok = ok1 and ok2
+        print("%s selftest：换脚[出厂脚消失 %d / 本仓新脚 %d / 同脚改用途 %d]（期望 1/1/0）；"
+              "同脚换消费者 C1=%d（期望 1）"
+              % ("✅" if ok else "❌", len(a), len(b), len(cc), len(c_shift2)))
+        return 0 if ok else 1
+
+    if len(argv) != 3:
+        print(__doc__)
+        return 2
+    ref = tables(argv[1])
+    our = tables(argv[2])
+    a, b, c = compare(ref, our)
+
+    print("=== A. 出厂有 GPIO 消费者、本仓没有（该脚悬空）===")
+    for k in sorted(a):
+        print("  %-10s 出厂: %s" % (pn(*k), " , ".join(sorted(a[k]))))
+    print("  —— 小计 %d" % len(a))
+
+    print("\n=== B. 本仓有、出厂没有（新增/挪用，须有据）===")
+    for k in sorted(b):
+        print("  %-10s 本仓: %s" % (pn(*k), " , ".join(sorted(b[k]))))
+    print("  —— 小计 %d" % len(b))
+
+    print("\n=== C. 同 pin 两边用途不同 ===")
+    # C1 = 出厂消费者被移除（功能错位，判红）；C2 = 出厂消费者仍在、本仓多挂一个
+    # 同脚复用（例如 GPIO0_C4：WIFI,poweren_gpio + sdio-pwrseq::reset-gpios），只报告。
+    c_shift = {k: v for k, v in c.items() if not v[0] <= v[1]}
+    c_reuse = {k: v for k, v in c.items() if v[0] <= v[1]}
+    print("--- C1. 出厂消费者被移除（功能错位，必须为 0）---")
+    for k in sorted(c_shift):
+        print("  %-10s\n     出厂: %s\n     本仓: %s"
+              % (pn(*k), " , ".join(sorted(c_shift[k][0])),
+                 " , ".join(sorted(c_shift[k][1]))))
+    print("  —— 小计 %d" % len(c_shift))
+    print("--- C2. 同脚复用（出厂消费者仍在，本仓多挂；须有据）---")
+    for k in sorted(c_reuse):
+        print("  %-10s\n     出厂: %s\n     本仓: %s"
+              % (pn(*k), " , ".join(sorted(c_reuse[k][0])),
+                 " , ".join(sorted(c_reuse[k][1]))))
+    print("  —— 小计 %d" % len(c_reuse))
+    return 1 if (a or c_shift) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

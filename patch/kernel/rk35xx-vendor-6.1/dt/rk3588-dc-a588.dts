@@ -14,9 +14,10 @@
         model = "DCZTL DC A588";
         compatible = "dcztl,dc-a588", "rockchip,rk3588";
 
-        /* mmc 序号锁定出厂地面真相（extracted.dts aliases）：mmc0=eMMC、
-         * mmc1=TF、mmc2=板载 WiFi SDIO——不锁则 probe 顺序决定编号，
-         * rootfs 若按 mmcblk0 引用会在极端顺序下指向 TF。 */
+        /* mmc 序号锁定（本仓主动加固，非出厂原值）：mmc0=eMMC、mmc1=TF、
+         * mmc2=板载 WiFi SDIO。定昌出厂 DTB 的 /aliases 里没有 mmc* 条目，
+         * 编号由 probe 顺序决定；rootfs/udisks 若按 mmcblk0 引用，极端顺序下
+         * 会指向 TF 或 SDIO。三个控制器都可从上游 dtsi 拿到 label，锁死无副作用。 */
         aliases {
                 mmc0 = &sdhci;
                 mmc1 = &sdmmc;
@@ -218,49 +219,7 @@
 		vin-supply = <&vcc12v_dcin>;
 	};
 */
-	/* 风扇 5V：出厂 /fan-regulator，GPIO4_A5 高有效、boot-on + always-on。
-	 * BSP 里被删，只剩 vendor 参数表里的 fun_gpios = <&gpio4 RK_PA5>（Android 侧
-	 * 由 HAL 读参数控制，Linux 无任何驱动消费该属性）⇒ GPIO4_A5 实际悬空，
-	 * 5V 风扇负载开关不导通，风扇不转。 */
-	fan_5v: fan-regulator {
-		compatible = "regulator-fixed";
-		regulator-name = "fan-5v-regulator";
-		regulator-boot-on;
-		regulator-always-on;
-		enable-active-high;
-		gpio = <&gpio4 RK_PA5 GPIO_ACTIVE_HIGH>;
-	};
-	/* 4G / USB3 host 3.8V：出厂 /vcc-3v8-4g，regulator-name = "vcc-usb30-host"，
-	 * GPIO3_B4【低有效】、boot-on + always-on。BSP 删掉后该脚悬空。 */
-	vcc_3v8_4g: vcc-3v8-4g {
-		compatible = "regulator-fixed";
-		regulator-name = "vcc-usb30-host";
-		regulator-boot-on;
-		regulator-always-on;
-		gpio = <&gpio3 RK_PB4 GPIO_ACTIVE_LOW>;
-	};
-	/* mini PCIe 3.3V：出厂 /vcc3v3-pcie，GPIO2_B4 高有效、3.3V、startup 5ms。
-	 * 出厂未加 always-on（由 pcie 驱动经 vpcie3v3-supply 使能）；本仓 mini PCIe 座
-	 * 供 4G 模块，为保证模块上电时序不依赖链路扫描结果，加 boot-on + always-on。 */
-	vcc3v3_pcie: vcc3v3-pcie {
-		compatible = "regulator-fixed";
-		regulator-name = "vcc3v3_pcie";
-		regulator-min-microvolt = <3300000>;
-		regulator-max-microvolt = <3300000>;
-		regulator-boot-on;
-		regulator-always-on;
-		enable-active-high;
-		startup-delay-us = <5000>;
-		gpios = <&gpio2 RK_PB4 GPIO_ACTIVE_HIGH>;
-		vin-supply = <&vcc12v_dcin>;
-	};
-	/* TF 卡 3.3V：出厂 /vcc-3v3-sd-s0-regulator（无 GPIO，PMIC 直供，仅作 supply 锚点） */
-	vcc_3v3_sd_s0: vcc-3v3-sd-s0-regulator {
-		compatible = "regulator-fixed";
-		regulator-name = "vcc_3v3_sd_s0";
-		enable-active-high;
-		pinctrl-names = "default";
-	};
+/*
 	vcc5v0_host: vcc5v0-host {
 		compatible = "regulator-fixed";
 		regulator-name = "vcc5v0_host";
@@ -274,6 +233,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&vcc5v0_host_en>;
 	};
+*/
 	vcc_mipicsi0: vcc-mipicsi0-regulator {
 		compatible = "regulator-fixed";
 		gpio = <&gpio1 RK_PB1 GPIO_ACTIVE_HIGH>;
@@ -317,11 +277,20 @@
 
 	wireless_wlan: wireless-wlan {
 		compatible = "wlan-platdata";
-		// 板载 WiFi = AP6255（BCM43455，SDIO），出厂 DTB 地面真相：
-		// docs-ref/extracted.dts L8328-8335（wifi_chip_type = "ap6255"）。
-		// 驱动 brcmfmac（内核 BRCMFMAC=m），固件 brcmfmac43455-sdio.* 由
-		// armbian-firmware 提供（bin + clm_blob + 通用 nvram txt 三件齐全）。
-		wifi_chip_type = "ap6255";
+		/* wifi_chip_type 严格保留定昌 BSP 原值（逐字节一致 = ap6275p）。
+		 *
+		 * 这个字符串只有 Rockchip rkwifi(bcmdhd) 驱动读；本仓走主线 brcmfmac，
+		 * 芯片型号由 SDIO CIS 读出后自动匹配固件，不读此字段。
+		 *
+		 * 型号线索（互相冲突，故不擅改字符串）：
+		 *   ① 定昌 BSP 交付（armbian-conf/dc-a588-bsp-dts）：ap6275p
+		 *   ② 规格书 V04：标题写 WiFi6/802.11ax，协议列表却写 a/b/g/n/ac
+		 *   ③ 硬件通路只可能是 SDIO：BSP 三个 PCIe 已分别给 mini-PCIe 座(4G)
+		 *      与 RTL8111，pcie3x4 在 #if 0 内，无第三条通道挂 PCIe WiFi。
+		 * 注：docs-ref/extracted.dts 里的 ap6255 出自 EVB7 公版，不可作出厂依据。
+		 * 固件按两套并存处理（armbian-firmware 提供 43455 三件套；
+		 * 若实测为 43752 系列，见 README「WiFi 型号核验」一节）。 */
+		wifi_chip_type = "ap6275p";
 		pinctrl-names = "default";
 		pinctrl-0 = <&wifi_host_wake_irq>, <&wifi_poweren_gpio>;
 		WIFI,host_wake_irq = <&gpio0 RK_PB2 GPIO_ACTIVE_HIGH>;
@@ -736,8 +705,6 @@
 
 &pcie2x1l0 {
 	reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_HIGH>;
-	/* mini PCIe 3.3V 轨（出厂 pcie@fe170000 亦有此引用） */
-	vpcie3v3-supply = <&vcc3v3_pcie>;
 	rockchip,skip-scan-in-resume;
 	status = "okay";
 };
@@ -816,11 +783,13 @@
 				<3 RK_PB7 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
+/*
 	usb {
 		vcc5v0_host_en: vcc5v0-host-en {
 			rockchip,pins = <4 RK_PB0 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
+*/
 	usb-typec {
 		usbc0_int: usbc0-int {
 			rockchip,pins = <0 RK_PD3 RK_FUNC_GPIO &pcfg_pull_up>;
@@ -1006,14 +975,14 @@
 */
 &sdmmc {
 	status = "okay";
-	/* TF 卡 3.3V 轨（出厂 mmc@fe2c0000 亦有此引用） */
-	vmmc-supply = <&vcc_3v3_sd_s0>;
 };
 
-// ── WiFi SDIO（板载 AP6255）──────────────────────────────────────────────
-// 引脚复用 sdiom1_pins（gpio3_A0~A5，func2）取自出厂 DTB 地面真相
-// extracted.dts L993（sdiom1-pins，phandle 0xf6 挂在 mmc@fe2d0000）；
-// 时序参数逐项同源 iNextOS 官方 easepi-r2（同为 AP6255，已实机验证）。
+/* ── WiFi SDIO（板载模块；定昌 BSP 未实现数据通路，本仓补齐）─────────────
+ * 引脚复用 sdiom1_pins（gpio3 A0~A5，func2）：定昌出厂 DTB 里
+ *   /mmc@fe2d0000.pinctrl-0 → /pinctrl/sdio/sdiom1-pins（已核，phandle 0x104）
+ * 即出厂已把该组 pinmux 编进树，只是控制器 status="disabled"、无 &sdio 节点
+ * ⇒ 出厂状态 WiFi 不可用。本节点属本仓 bring-up（判据 (2e) 组逐项锁定）。
+ * 时序参数逐项同源 iNextOS 官方 easepi-r2（同为 BCM 系 SDIO 模组，已实机验证）。 */
 &sdio {
 	pinctrl-0 = <&sdiom1_pins>;
 	max-frequency = <150000000>;
@@ -1034,20 +1003,16 @@
 	status = "okay";
 };
 
-/* work_led 故意不在此覆盖 —— 用 dtsi 里的出厂真值：GPIO3_B7 / ACTIVE_HIGH / heartbeat。
- *
- * 官方 BSP 存档（Archive-DC-A588 armbian-conf/dc-a588-bsp-dts）在此写的是
- *   gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_LOW>;  linux,default-trigger = "timer";
- * 这是 BSP 移植时的笔误：同一份 BSP 把 vcc5v0_host 整段注释掉了，而该节点的
- * 使能脚正是 GPIO4_B0。出厂 DTB（docs-ref/extracted.dts:3225-3233）明确：
- *   vcc5v0-host { gpio = <&gpio4 RK_PB0>; enable-active-high; regulator-always-on; }
- * 即 GPIO4_B0 在硬件上接的是 USB host 5V 负载开关的 EN，不是 LED。
- *
- * 若照 BSP 写，后果是双重的：
- *   1) gpio-leds 以 timer 每 0.5s 翻转 GPIO4_B0 ⇒ USB host 5V 反复通断（供电抖动）；
- *   2) 板上真正的 SYS LED（GPIO3_B7，出厂 DTB 中 /leds/work 唯一引用）无人驱动、不亮。
- * 出厂 DTB 中 GPIO3_B7 只出现在 /leds/work 一处，无其他功能复用，安全。
- */
+/* SYS LED：dtsi 里那条是 RK 模板残留（GPIO3_B7 + heartbeat），必须由本节点覆写。
+ * 出厂真值 = 定昌 BSP dts:913-916 ↔ 出厂 DTB /leds/work = <0xef 0x08 0x01> + "timer"
+ *   0xef → /pinctrl/gpio@fec50000 = gpio4；0x08 = PB0；0x01 = ACTIVE_LOW
+ * 删掉本覆写 ⇒ 灯落到 GPIO3_B7 且触发方式变 heartbeat，与出厂不符（判据 (2i) 报红）。 */
+&leds {
+	work_led: work {
+		gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_LOW>;
+		linux,default-trigger = "timer";
+	};
+};
 
 &can0{
 	status = "okay";

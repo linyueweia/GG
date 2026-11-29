@@ -6,26 +6,31 @@
 - **iNextOS 官方构建框架**（`jjm2473/armbian-easepi` @ `easepi-v26.02`）为底座，板级适配层注入；
 - **GitHub Actions 云构建**：上游跟踪 → roceos 跟版 → DTB 快验 → 整机构建 → 镜像自证 →
   **自动发布正式 Release**，一条链（零缓存，可重复）；
-- **权威件/旁证双源交叉**：Archive-DC-A588 的实机跑通 DTS + 板上实际运行 DTB 反编译；
+- **权威件唯一化**：以定昌 BSP 交付的 `armbian-conf/dc-a588-bsp-dts/` 三件套
+  （`dts` + `dtsi` + 已编译 `dtb`）为地面真相，三者互相校验（源码编译产物与交付 dtb
+  属性差异 = 0）。**`docs-ref/extracted.dts` 不是本板出厂件**（实为 EVB7 公版，
+  `model = "Firefly roc-rk3399-pc PLUS"`），仅作节点路径参考，见第十节翻案记录；
 - **CI 自证**：判据脚本单点化（`tools/`），构建产物逐条断言，不给假绿。
 
 ```
 DC_iNextOS/
 ├── .github/workflows/build.yml       # 唯一工作流：upstream → roceos → dtb → build
 ├── config/boards/dc-a588.csc         # 板级配置（family/board/分区表/网络栈/udev/钩子）
+├── factory/                          # 定昌出厂三件套（权威件，只读 + SHA256SUMS + 同源自证）
 ├── patch/kernel/rk35xx-vendor-6.1/dt/
-│   ├── rk3588-dc-a588.dts(.dtsi)     # 权威件①：Archive-DC-A588 实机跑通 Armbian 6.1.115 的板级 DTS
+│   ├── rk3588-dc-a588.dts(.dtsi)     # 板级 DTS = 定昌 BSP 交付件 + 本仓 bring-up/加固（逐项注明）
 ├── extensions/a588-roceos.sh         # roceos 网页后台 + 更新防护（移植自 t68m-roceos.sh）
 ├── official-roceos.txt               # roceos 载荷 pin 唯一真源（CI 自动跟版改写）
 ├── tools/
-│   ├── board-parity-check.py         # A588 专属 DTB 判据（79 条，语义绑定 + 合成 DTB 自测 21/21）
-│   ├── factory-parity-audit.py       # 原厂地面真相 vs 构建 DTB 全树语义审计（硬红必须 0）
+│   ├── board-parity-check.py         # A588 专属 DTB 判据（75 条，语义绑定 + 合成 DTB 自测 25/25）
+│   ├── factory-parity-audit.py       # 定昌出厂 DTB vs 构建 DTB 全树语义审计（硬红必须 0）
+│   ├── pin-map-audit.py              # 引脚级逐脚对照（A 类漏接 / B 类挪用 / C 类功能错位）
 │   ├── dts-lint.py                   # 板级 DTS 纯文本语法门（秒级）
 │   ├── gpt-fix.py                    # GPT 元数据校验/修复（MBR 表时自动跳过）
 │   ├── packages-parity-check.py      # 包集合 vs 官方 minimal 口径核对（含 aggregation.py L89-91 官方机制说明）
 │   ├── check-roceos.py / roceos-sync.py  # roceos 跟官方在线升级通道
 └── docs-ref/
-    ├── extracted.dts                 # 旁证②：板上实际运行 DTB 反编译（8448 行）
+    ├── extracted.dts                 # ⚠️ EVB7 公版 DTB 反编译（8448 行），非本板出厂件，仅查节点路径
     └── build-t68m.yml                # T68M 线 CI 母本（参考）
 ```
 
@@ -37,16 +42,16 @@ DC_iNextOS/
 | 内存/eMMC | LP4x 8G + 64G eMMC | 卖家/规格书 |
 | eth0 | gmac0@fe1b0000，RTL8211F，`rgmii-rxid` + `tx_delay=0x43`；PHY 节点 `eee-broken-1000t`（关 1000T EEE，见第三节） | 权威件 DTS（定昌出厂实测值）+ 本仓主动加固 |
 | eth1 | **RTL8111**，挂在 `pcie2x1l1@fe180000`（域3，bus 0x31） | 权威件 `&pcie2x1l1` + `rtl8111_isolate` pinctrl |
-| SATA | **仅 1 路** `sata0@fe210000` | 旁证 DTB（fe220000/fe230000 均 disabled） |
-| USB | USB2 host ×2 组 + USB3.0 外置座子（usbhost_dwc3_0@fcd00000）+ Type-C OTG | 旁证 DTB |
-| 显示 | HDMI0+HDMI1+DP0/DP1；**HDMI-IN**（hdmirx@fdee0000，预留 256MB CMA） | 权威件 + 旁证 |
-| PMIC | RK806 单体，SPI2 attach（`/spi@feb20000/rk806single@0`） | 内核树 rk806-single.dtsi + 旁证 |
+| SATA | **仅 1 路** `sata0@fe210000` | 出厂 DTB（fe220000/fe230000 均 disabled） |
+| USB | USB2 host ×2 组 + USB3.0 外置座子（usbhost_dwc3_0@fcd00000）+ Type-C OTG | 出厂 DTB |
+| 显示 | HDMI0+HDMI1+DP0/DP1；**HDMI-IN**（hdmirx@fdee0000，预留 256MB CMA） | 定昌 BSP + 出厂 DTB |
+| PMIC | RK806 单体，SPI2 attach（`/spi@feb20000/rk806single@0`） | 内核树 rk806-single.dtsi + 出厂 DTB |
 | RTC / 音频 | hym8563 / es8388 | 权威件 |
-| WiFi | **板载 AP6255**（BCM43455，SDIO mmc@fe2d0000；出厂 DTB 出厂侧 disabled，本仓 bring-up） | 地面真相 extracted.dts L8328 + (2e+) 判据 |
-| SYS LED | `work_led` = **GPIO3_B7 / ACTIVE_HIGH / heartbeat**（`/leds/work`）。官方 BSP 存档误写成 GPIO4_B0（该脚是 `vcc5v0-host` 的 USB 5V 使能）+ `timer`，本仓已纠正 | 出厂 DTB `extracted.dts:4104-4112`（GPIO3_B7 全树唯一引用）+ `extracted.dts:3225-3233`（GPIO4_B0 = vcc5v0-host） |
-| 4G | mini PCIe 座（走 USB 通道），宿主 `pcie2x1l0@fe170000` | 权威件 + 前期分析 |
-| 风扇 | **5V 风扇电源轨**由 `fan-regulator` 控制：GPIO4_A5 高有效、boot-on + always-on（不做温控，上电即转） | 出厂 DTB `extracted.dts:2142-2149` |
-| 电源轨（GPIO 使能） | USB host 5V=`vcc5v0_host` GPIO4_B0（高）/ 4G·USB3 3.8V=`vcc-3v8-4g` GPIO3_B4（**低**）/ mini PCIe 3.3V=`vcc3v3-pcie` GPIO2_B4（高）/ TF 3.3V=`vcc-3v3-sd-s0-regulator`（无 GPIO） | 出厂 DTB `extracted.dts:3225-3233`、`2142-2149`、`vcc3v3-pcie` 段 |
+| WiFi | **板载 BCM 系 SDIO 模组**（mmc@fe2d0000；出厂 `status="disabled"` 且无 `&sdio` 节点 ⇒ 出厂状态不可用，本仓 bring-up）。`wifi_chip_type` 逐字节保留 BSP 原串 `ap6275p` | 定昌 BSP + 出厂 DTB（`/pinctrl/sdio/sdiom1-pins` 已编进树）+ (2e+) 判据 |
+| SYS LED | `work_led` = **GPIO4_B0 / ACTIVE_LOW / timer**（`/leds/work`）。`dtsi` 里的 `GPIO3_B7 + heartbeat` 是 RK 模板残留，被 `dts` 末尾 `&leds` 覆写覆盖 | 定昌 BSP `dts:913-916` ↔ 出厂 DTB 反编译 `<0xef 0x08 0x01>`（0xef→gpio4）+ `timer`，源码/产物双向印证 |
+| 4G | mini PCIe 座（走 USB 通道），宿主 `pcie2x1l0@fe170000` | 定昌 BSP + 出厂 DTB |
+| 风扇 | **接口只有电源，无 GPIO 使能、无转速反馈**：DTS 里不存在风扇节点（BSP 与出厂 DTB 均无），插上即常转，不可软件控制 | 规格书 V04 接口定义 + 出厂 DTB 全树无 `fan` |
+| 电源轨（GPIO 使能） | **出厂未实现任何 GPIO 使能的负载开关**：`vcc5v0_host` / `fan-regulator` / `vcc-3v8-4g` / `vcc3v3-pcie` / `vcc-3v3-sd-s0` 在 BSP 里全被删除或注释，出厂 DTB 里也不存在 ⇒ 本仓同样不含，判据按「必须不存在」反向锁定 | 定昌 BSP 逐行 + 出厂 DTB 全树 |
 
 ## 二、与 T68M 线的关键差异（RK3568 → RK3588 平移要点）
 
@@ -102,13 +107,13 @@ DC_iNextOS/
 ```
 upstream(比对 easepi-v26.02 HEAD ↔ last-upstream-sha)
    └→ roceos(官方 stable_arm 最新版 → 重建载荷 → 发 release → 改两处 pin)
-        └→ dtb(cpp+dtc 编板级 DTB ≈1-2 分钟 + 79 条判据 + 原厂全树审计；红 ⇒ 不开整机)
+        └→ dtb(cpp+dtc 编板级 DTB ≈1-2 分钟 + 75 条判据 + 原厂全树审计；红 ⇒ 不开整机)
              └→ build(整机构建 1h25m~1h50m + 镜像自证 + 自动发正式 Release)
 ```
 
 - 手动触发：`workflow_dispatch`，`task=auto|check|build|dtb`。
   **只要会走到构建（auto / build），就先强制过 DTB 快验**——`task=build` 曾因条件只放行
-  `auto|dtb` 而跳过整个快验（2026-11-29 修复），等于 79 条判据（含 gmac0 PHY 的
+  `auto|dtb` 而跳过整个快验（2026-11-29 修复），等于 75 条判据（含 gmac0 PHY 的
   `eee-broken-1000t` 断言）一条不跑就进整机，网口修复没有任何兜底。
 - **零缓存策略（2026-11-29 定案，勿再加回）**：全仓不使用任何 `actions/cache`，
   连 `docker/setup-qemu-action` 的 binfmt 镜像缓存也关闭（`cache-image: false`）。
@@ -195,11 +200,72 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 |---|---|---|
 | Release 发布后自证报红，但资产其实齐全（r6） | 回读用带目录的 `build/output/images/x.img.sha` 去比资产 basename | 逐件取 `basename` 比对；三用例干跑（含逐字节复现原错误）验证 |
 | 构建 4m33s 挂掉：`Bare repo worktree gitdir not found` + `exit 43`（run 46261130264 / r8） | 缓存了 worktree（`cache/sources`）却漏掉其指针目标（`cache/git-bare`）；框架检出无自愈分支 | **移除全部 actions/cache**（含 binfmt 镜像缓存）+ 干净状态断言 + 结论写入工作流文件头 |
-| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 79 条判据 |
+| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 75 条判据 |
 | 同方案 H88K 固件 1.4G、DC 仅约 800M | `BOARD_FIRMWARE_INSTALL="-full"` 拉入 `armbian-firmware-full`（1.2GB） | HH 仓改为空值走精简 `armbian-firmware`（923MB），与官方 minimal 口径一致 |
-| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；79 条判据正向断言 + 原厂审计白名单注明依据 |
-| 风扇不转 / 4G·mini PCIe 可能不上电（BSP 删光电源轨） | 官方 BSP 把 `fan-regulator`、`vcc-3v8-4g`、`vcc3v3-pcie`、`vcc5v0_host`、`vcc-3v3-sd-s0` 五个 regulator-fixed 全删或注释（因为 BSP 把 GPIO4_B0 挪去当 LED、GPIO4_A5 误以为被 fun_gpios 占用），负载开关 EN 悬空 | 按出厂原值全部恢复，节点名/属性集与出厂逐项对齐；判据 +11 条（(2j) 组，含 supply 引用与极性断言），白名单删掉 6 条掩盖项，自测 21/21 |
-| SYS LED 不亮 + USB 供电随心跳抖动（继承官方 BSP 笔误） | BSP 把注释掉的 `vcc5v0-host` 使能脚 GPIO4_B0 填进了 `&leds`（`timer` 触发），真 LED（GPIO3_B7）无人驱动 | 删除该覆盖，回到 dtsi 出厂真值 GPIO3_B7/ACTIVE_HIGH/heartbeat；判据 +4 条（含「绝不可指向 GPIO4_B0」反向断言），自测 19/19 |
+| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；75 条判据正向断言 + 原厂审计白名单注明依据 |
+| 风扇/电源轨/LED 全部改错，白跑两轮构建（r10-r11） | **把 EVB7 公版 DTB 当成出厂真值**，据此"补"了 5 条出厂根本没有的 regulator、把 LED 从 GPIO4_B0 改到 GPIO3_B7 | 全部回退；引入 `pin-map-audit.py` 逐脚对照 + `IP_OFF` 反向判据；详见第十节 |
 
-> 维护原则：这七条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
+> 维护原则：这六条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
 > 改动 CI 编排时逐条对照；判据与口径只改 `tools/` 下的脚本，工作流文件不复制字面量。
+
+## 十、出厂 DTS 溯源与全量对齐（2026-11-29 定案，改 DTS 前必读）
+
+### 10.1 权威件是哪一个
+
+| 项 | 值 |
+|---|---|
+| 位置 | `linyueweia/DC-A588` → `armbian-conf/dc-a588-bsp-dts/` |
+| 交付三件套 | `rk3588-dc-a588.dts`（997 行 / 22,303 B）、`rk3588-dc-a588.dtsi`（521 行）、`rk3588-dc-a588.dtb`（275,002 B / 1,536 节点） |
+| model | `DCZTL DC A588`，compatible `dcztl,dc-a588` / `rockchip,rk3588` |
+| 同源自证 | 三件套放进 vendor 6.1 上游树重编 → 275,106 B / 1,537 节点，与交付 dtb **属性差异 0**（多出的 1 节点是 `-@` 生成的 `__symbols__`）⇒ 这份 dts 就是这份 dtb 的源码，可放心当源码级真值 |
+
+### 10.2 翻案：`docs-ref/extracted.dts` 不是本板的
+
+它来自 `AndroidOL/Archive-DC-A588` 的 `dtb-on-board/`，但根节点是
+`model = "Firefly roc-rk3399-pc PLUS"` —— **RK3588 EVB7 公版**，不是定昌板。
+此前基于它做的三处"修复"全部是错的，已逐条回退：
+
+| 曾经的错误结论 | 从 EVB7 读到的 | 定昌出厂实际 | 现状 |
+|---|---|---|---|
+| SYS LED 是 GPIO3_B7/heartbeat，BSP 写的 GPIO4_B0 是笔误 | `/leds/work = &gpio3 PB7` | `&gpio4 PB0 GPIO_ACTIVE_LOW` + `timer`（dts:913 ↔ dtb `<0xef 0x08 0x01>`） | 按出厂写 GPIO4_B0/timer |
+| 要补 `fan-regulator`（GPIO4_A5）否则风扇不转 | `/fan-regulator` 存在 | BSP 与 dtb 均无该节点；规格书 V04 的风扇接口只有电源脚，无 GPIO | 不建该节点 |
+| 要补 `vcc-3v8-4g` / `vcc3v3-pcie` / `vcc5v0-host` / `vcc-3v3-sd-s0` 四条轨 | EVB7 有五条 regulator-fixed | BSP 全部删除或注释，dtb 里也没有 | 全部不建，判据反向锁定 |
+| `&vepu` / `&rng` 应为 okay | EVB7 两者 okay | dtb 两者 `status="disabled"` | 保持 disabled（新增 `IP_OFF` 判据） |
+
+**教训**：反编译件必须先用根节点 `model`/`compatible` 确认板型，再当依据。
+
+### 10.3 当前对齐结果（本仓 vs 定昌出厂 DTB）
+
+```
+[audit] 原厂 1536 节点 vs 本仓 1539 节点
+[结论] ✅ 硬红 0，bring-up 4，属性差异 2，仅原厂 0，仅本仓 0
+```
+
+| 维度 | 结果 |
+|---|---|
+| 节点 | **仅原厂 0**（出厂使能的一个不缺）；本仓多 3 个 `__symbols__` label 与 4 处 bring-up |
+| 属性 | 差异 **2 条**，都是本仓新增的 `__symbols__` 条目（`sdio_pwrseq` / `wifi_enable_h`） |
+| 引脚 | A 类（出厂有 GPIO 消费者、本仓没接）**0**；B 类（本仓新增/挪用）**0**；C 类 1（`GPIO0_C4`：出厂只作 `WIFI,poweren_gpio`，本仓另挂 `sdio-pwrseq::reset-gpios` 同脚复用） |
+| 板级判据 | **75/75**，判据自测 **25/25** |
+
+### 10.4 三道门（改 DTS 后必须全过，CI 已按此编排）
+
+```bash
+# ⓪ 权威件没被动过
+cd factory && sha256sum -c SHA256SUMS && cd ..
+
+# ① 板级判据（语义绑定，合成 DTB 自测负例）
+python3 tools/board-parity-check.py --selftest
+python3 tools/board-parity-check.py build/board.dtb
+
+# ② 全树语义审计（出厂 dtb vs 本仓 dtb；硬红必须 0）
+python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb build/board.dtb
+
+# ③ 引脚级逐脚对照（A 类漏接 / C1 类功能错位必须 0）
+python3 tools/pin-map-audit.py factory/rk3588-dc-a588.dtb build/board.dtb
+```
+
+编译本地 DTB 时必须带 `-@`（`dtc -@ -I dts -O dtb`）。vendor 树的 pinctrl 带
+`/omit-if-no-ref/`，不加 `-@` 会丢 348 个 `/pinctrl/*` 组（1539→1143 节点），
+一次性产生 348 条假红。RK 内核 Makefile 自带 `-@`，CI 不受影响；
+`factory-parity-audit.py` 已加体检：节点数骤降时直接提示这一点。
