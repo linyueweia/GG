@@ -53,8 +53,9 @@ GG/
 | eth0 | gmac0@fe1b0000，RTL8211F，`rgmii-rxid` + `tx_delay=0x43`；PHY 节点 `eee-broken-1000t`（关 1000T EEE，见第三节） | 权威件 DTS（定昌出厂实测值）+ 本仓主动加固 |
 | eth1 | **RTL8111**，挂在 `pcie2x1l1@fe180000`（域3，bus 0x31） | 权威件 `&pcie2x1l1` + `rtl8111_isolate` pinctrl |
 | SATA | **仅 1 路** `sata0@fe210000` | 出厂 DTB（fe220000/fe230000 均 disabled） |
-| USB | **5 个 Host（4× 2.0mm-4P 排针座 + 1× 外置 USB3.0 A 座）+ 1× USB OTG 调试口**（`dr_mode=host` + `extcon=<&u2phy0>`，全树无 fusb302；**板上无 Type-C**，官网参数页全文无此字样） | 定昌官网参数页 + 出厂 BSP dtsi |
-| 显示 | **HDMI OUT ×2（8K）+ DP0/DP1 + HDMI-IN（4K）**均已使能；**LVDS×1 / eDP×2 / MIPI DSI×1 硬件有接口，但原厂 DTS 全 disabled**（见第六节 TODO-10） | 定昌官网参数页 + 出厂 DTB |
+| USB | **USB 3.0 ×2（外置 A 座 `usbhost3_0` + OTG 口 `usbdrd3_0`，后者 `dr_mode=host` + `extcon=<&u2phy0>`）+ USB 2.0 排针 ×4**；DTS 里第三个 USB3 控制器 `usbdrd3_1` 无外部连接器，供 mini-PCIe 4G 模组。全树无 fusb302；**板上无 Type-C**，规格书与官网参数页全文均无此字样 | 定昌规格书 + 官网参数页 + 出厂 BSP dtsi + 本仓 DTB 逐控制器核对 |
+| 显示 | **HDMI OUT ×2（8K）+ HDMI-IN（4K）**已使能；`dp0`/`dp1` 控制器虽 `okay`，但规格书与官网均未列 DP 口，且与 USB3 共用 `usbdp_phy0/1` ⇒ 按「无 DP 口」理解；**LVDS×1 / eDP×2 / MIPI DSI×1 硬件有接口，但原厂 DTS 全 disabled**（见第六节 TODO-10） | 定昌规格书 + 出厂 DTB |
+| M.2 NVMe | **默认不可用**：原厂 BSP 用 `#if 0` 注释了 `pcie3x4@fe150000` 与 `pcie30phy@fee80000`（`dts:609-620`），两者均 `disabled`；要接 NVMe 须删掉该注释块重编 | 出厂 BSP dts 逐行 + DTB 实查 |
 | PMIC | RK806 单体，SPI2 attach（`/spi@feb20000/rk806single@0`） | 内核树 rk806-single.dtsi + 出厂 DTB |
 | RTC / 音频 | hym8563 / es8388 | 权威件 |
 | WiFi | **板载 BCM 系 SDIO 模组**（mmc@fe2d0000；出厂 `status="disabled"` 且无 `&sdio` 节点 ⇒ 出厂状态不可用，本仓 bring-up）。`wifi_chip_type` 逐字节保留 BSP 原串 `ap6275p` | 定昌 BSP + 出厂 DTB（`/pinctrl/sdio/sdiom1-pins` 已编进树）+ (2e+) 判据 |
