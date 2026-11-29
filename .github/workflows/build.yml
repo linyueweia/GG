@@ -10,7 +10,10 @@
 #               改两处 pin 并推送。下游 build checkout 到**刚推的提交**。
 #               （注意：只在官方出新版时才发「roceos 载荷」release，不是每次构建都发）
 #   ③ dtb     ：只编板级 DTS 的快验。红了不开整机；
-#               判据与镜像自证同一口径（dts-lint + board-parity-check 64 条）
+#               判据与镜像自证同一口径（dts-lint + board-parity-check 64 条
+#               + factory-parity-audit 原厂全树硬红 0）。
+#               放行条件：auto / dtb / build 三种入口都跑——task=build 也曾跳过，
+#               等于「只构建」绕过 DTS 防线（2026-11-29 修）。
 #   ④ build   ：整机构建 + 产物上传 + 镜像自证 + **自动发布固件 GitHub Release**
 #               （tag 形如 dc-a588-<UTC日期>-r<run_number>，含 .img.xz + 双 sha256 + 发布说明，
 #                直接发布为正式 Release）

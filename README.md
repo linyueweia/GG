@@ -4,7 +4,8 @@
 **全部工程方法论**平移到定昌 DC_A588（RK3588，8+64G，双千兆 + SATA + USB3 + HDMI IN）：
 
 - **iNextOS 官方构建框架**（`jjm2473/armbian-easepi` @ `easepi-v26.02`）为底座，板级适配层注入；
-- **GitHub Actions 云构建**：上游跟踪 → roceos 跟版 → DTB 快验 → 整机构建 → 镜像自证，一条链；
+- **GitHub Actions 云构建**：上游跟踪 → roceos 跟版 → DTB 快验 → 整机构建 → 镜像自证 →
+  **自动发布正式 Release**，一条链（零缓存，可重复）；
 - **权威件/旁证双源交叉**：Archive-DC-A588 的实机跑通 DTS + 板上实际运行 DTB 反编译；
 - **CI 自证**：判据脚本单点化（`tools/`），构建产物逐条断言，不给假绿。
 
@@ -17,10 +18,11 @@ DC_iNextOS/
 ├── extensions/a588-roceos.sh         # roceos 网页后台 + 更新防护（移植自 t68m-roceos.sh）
 ├── official-roceos.txt               # roceos 载荷 pin 唯一真源（CI 自动跟版改写）
 ├── tools/
-│   ├── board-parity-check.py         # A588 专属 DTB 判据（64 条，语义绑定 + 合成 DTB 自测）
+│   ├── board-parity-check.py         # A588 专属 DTB 判据（64 条，语义绑定 + 合成 DTB 自测 17/17）
+│   ├── factory-parity-audit.py       # 原厂地面真相 vs 构建 DTB 全树语义审计（硬红必须 0）
 │   ├── dts-lint.py                   # 板级 DTS 纯文本语法门（秒级）
 │   ├── gpt-fix.py                    # GPT 元数据校验/修复（MBR 表时自动跳过）
-│   ├── packages-parity-check.py      # 包集合 vs 官方 minimal 口径核对
+│   ├── packages-parity-check.py      # 包集合 vs 官方 minimal 口径核对（含 aggregation.py L89-91 官方机制说明）
 │   ├── check-roceos.py / roceos-sync.py  # roceos 跟官方在线升级通道
 └── docs-ref/
     ├── extracted.dts                 # 旁证②：板上实际运行 DTB 反编译（8448 行）
@@ -33,7 +35,7 @@ DC_iNextOS/
 |---|---|---|
 | SoC | RK3588（8 核 + 6TOPS NPU） | 规格书 |
 | 内存/eMMC | LP4x 8G + 64G eMMC | 卖家/规格书 |
-| eth0 | gmac0@fe1b0000，RTL8211F，`rgmii-rxid` + `tx_delay=0x43` | 权威件 DTS（定昌出厂实测值） |
+| eth0 | gmac0@fe1b0000，RTL8211F，`rgmii-rxid` + `tx_delay=0x43`；PHY 节点 `eee-broken-1000t`（关 1000T EEE，见第三节） | 权威件 DTS（定昌出厂实测值）+ 本仓主动加固 |
 | eth1 | **RTL8111**，挂在 `pcie2x1l1@fe180000`（域3，bus 0x31） | 权威件 `&pcie2x1l1` + `rtl8111_isolate` pinctrl |
 | SATA | **仅 1 路** `sata0@fe210000` | 旁证 DTB（fe220000/fe230000 均 disabled） |
 | USB | USB2 host ×2 组 + USB3.0 外置座子（usbhost_dwc3_0@fcd00000）+ Type-C OTG | 旁证 DTB |
@@ -92,27 +94,52 @@ DC_iNextOS/
 - **smartmontools 包在、不启用**：官方发布件口径（Debian preset 会在构建期自动 enable，
   eMMC 无 SMART → smartd 必 failed）。csc 钩子删链 + CI 反向断言。
 
-## 四、CI（`.github/workflows/build.yml`，四合一）
+## 四、CI（`.github/workflows/build.yml`，四合一 + 自动发布）
 
 ```
 upstream(比对 easepi-v26.02 HEAD ↔ last-upstream-sha)
    └→ roceos(官方 stable_arm 最新版 → 重建载荷 → 发 release → 改两处 pin)
-        └→ dtb(cpp+dtc 编板级 DTB ≈4 分钟 + 64 条判据；红 ⇒ 不开整机)
-             └→ build(整机构建 ≈90 分钟 + 镜像自证 + 产物上传)
+        └→ dtb(cpp+dtc 编板级 DTB ≈1-2 分钟 + 64 条判据 + 原厂全树审计；红 ⇒ 不开整机)
+             └→ build(整机构建 1h25m~1h50m + 镜像自证 + 自动发正式 Release)
 ```
 
-- 手动触发：`workflow_dispatch`，`task=auto|check|build|dtb`；
-- 每日 03:00（CST）自动跑：上游无变化且 roceos 无新版 ⇒ 不白烧 90 分钟；
+- 手动触发：`workflow_dispatch`，`task=auto|check|build|dtb`。
+  **只要会走到构建（auto / build），就先强制过 DTB 快验**——`task=build` 曾因条件只放行
+  `auto|dtb` 而跳过整个快验（2026-11-29 修复），等于 64 条判据（含 gmac0 PHY 的
+  `eee-broken-1000t` 断言）一条不跑就进整机，网口修复没有任何兜底。
+- **零缓存策略（2026-11-29 定案，勿再加回）**：全仓不使用任何 `actions/cache`，
+  连 `docker/setup-qemu-action` 的 binfmt 镜像缓存也关闭（`cache-image: false`）。
+  原因是一处必挂的设计缺陷：框架源码目录是 **git worktree**，
+  `cache/sources/<git>/<ref>/.git` 只是指向 `cache/git-bare/<git>/.git/worktrees/<ref>/`
+  的**指针文件**；只缓存 `sources` 而漏掉 `git-bare`，恢复到新 runner 后指针必然悬空，
+  框架检出时（`lib/functions/general/git.sh:153 fetch_from_repo`）直接
+  `exit 43: Bare repo worktree gitdir not found`，且框架没有重建 worktree 的自愈分支。
+  实测带缓存那次（r7）1h25m、与全量编译几乎相同——增量收益≈0，失败率却是 100%
+  （首次 save 前缓存里还没有 u-boot worktree，故第一次能过、第二次必挂）。
+  工作流另留一道「断言构建目录为干净状态」的守卫：检出后若仍有 `cache/sources`
+  或 `cache/rootfs` 就删除，杜绝半残目录被复用。
+- 每日 03:00（CST）自动跑：上游无变化且 roceos 无新版 ⇒ 不白烧 90 分钟。
+- **自动发布正式 Release**：构建 + 镜像自证全绿后，把 `.img.xz` + 两个 sha256 直接发布为
+  **正式 Release（非 prerelease）**，tag `dc-a588-<UTC日期>-r<run_number>`（同名 tag 重跑用
+  `--clobber` 覆盖）。发布前四重预检（三件套存在且非空 / ≤2GiB 单资产上限 /
+  `.sha` 与实际镜像 `sha256sum -c` 一致 / 三件套同目录），发布后**回读三件资产**逐一按
+  basename 比对，缺一即红。所有 `gh` 调用显式带 `-R $GITHUB_REPOSITORY`
+  （工作区根不是 git 仓库，缺省会 `fatal: not a git repository`）。
 - 镜像自证（全部可复查）：`_minimal` 文件名 / MBR 表 / 内嵌 RK3588 DDR 固件指纹 /
-  U-Boot FIT magic / 板级 DTB 64 条 / 更新防护（apt pin + 9 个空壳固件包）/ ttyFIQ0 mask /
-  无 NetworkManager + networking·dnsmasq 启用 / 包集合口径 / udev eth0·eth_order /
+  U-Boot FIT magic / 板级 DTB 64 条 / 原厂全树审计硬红 0 / 更新防护（apt pin + 9 个空壳固件包）/
+  ttyFIQ0 mask / 无 NetworkManager + networking·dnsmasq 启用 / 包集合口径 / udev eth0·eth_order /
   `.default-network` / roceos 三服务 + nginx + Flask 栈 chroot 实测导入。
-- 产物：`inextos-dc-a588`（`.img.xz` + sha256），retention 14 天。
+- 产物：`inextos-dc-a588`（`.img.xz` ≈800MB + 双 sha256），Artifacts 保留 14 天；
+  Release 资产永久保留。
 
 **刷机**：镜像 `.img.xz` 解压后 `dd` 到 TF 卡（≥8G）即用（MBR 表免修补）；TF 启动验证后再
 考虑写入 eMMC。电源 12V/3A，网线接 eth0（gmac0），浏览器访问板子 IP 的 roceos 端口。
 
 ## 五、本地构建（与 CI 同口径，四件套缺一不可）
+
+> 缓存口径差异（重要）：CI 一次性 runner 上**必须零缓存**（原因见第四节）；
+> 本地在同一路径反复构建时 `build/cache` 可以保留复用，worktree 指针不会悬空，
+> 增量编译有效。不要把 CI 的做法与本地混用。
 
 ```bash
 git clone https://github.com/jjm2473/armbian-easepi build && cd build
@@ -158,3 +185,16 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络栈对齐、roceos 载荷跟版）。
 板级事实取自 [AndroidOL/Archive-DC-A588](https://github.com/AndroidOL/Archive-DC-A588)
 （实机跑通 Armbian 6.1.115 的 DTS/U-Boot/GPU 驱动存档）与定昌官方资料。
+
+## 九、构建可靠性实锤（2026-11-29，按此口径维护）
+
+| 现象 | 根因 | 处置（已落地） |
+|---|---|---|
+| Release 发布后自证报红，但资产其实齐全（r6） | 回读用带目录的 `build/output/images/x.img.sha` 去比资产 basename | 逐件取 `basename` 比对；三用例干跑（含逐字节复现原错误）验证 |
+| 构建 4m33s 挂掉：`Bare repo worktree gitdir not found` + `exit 43`（run 46261130264 / r8） | 缓存了 worktree（`cache/sources`）却漏掉其指针目标（`cache/git-bare`）；框架检出无自愈分支 | **移除全部 actions/cache**（含 binfmt 镜像缓存）+ 干净状态断言 + 结论写入工作流文件头 |
+| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 64 条判据 |
+| 同方案 H88K 固件 1.4G、DC 仅约 800M | `BOARD_FIRMWARE_INSTALL="-full"` 拉入 `armbian-firmware-full`（1.2GB） | HH 仓改为空值走精简 `armbian-firmware`（923MB），与官方 minimal 口径一致 |
+| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；64 条判据正向断言 + 原厂审计白名单注明依据 |
+
+> 维护原则：这五条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
+> 改动 CI 编排时逐条对照；判据与口径只改 `tools/` 下的脚本，工作流文件不复制字面量。
