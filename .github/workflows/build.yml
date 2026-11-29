@@ -271,7 +271,10 @@ jobs:
               -I include/dt-bindings \
               -I include \
               arch/arm64/boot/dts/rockchip/rk3588-dc-a588.dts -o /tmp/board.prev.dts
-          dtc -I dts -O dtb -o /tmp/rk3588-dc-a588.dtb /tmp/board.prev.dts
+          # -@ 必须带：vendor 树的 pinctrl 组带 /omit-if-no-ref/，不加 -@ 会把
+          # 348 个 /pinctrl/* 组全部丢掉（1539→1143 节点），与出厂件比对时
+          # 一次性产生 350 条假红。RK 内核 Makefile 的 dtc_cmd 自带 -@，这里同款。
+          dtc -@ -I dts -O dtb -o /tmp/rk3588-dc-a588.dtb /tmp/board.prev.dts
           ls -l /tmp/rk3588-dc-a588.dtb
           md5sum /tmp/rk3588-dc-a588.dtb
 
