@@ -237,6 +237,8 @@ def check(root, additional, base, extension_files, out=sys.stdout, trace=False):
 
     print("       packages.additional: %d 个成员，镜像里出现 %d 个（镜像共 %d 包）"
           % (len(additional), len(present), len(installed)), file=out)
+    print("       （官方 aggregation.py 同款：BUILD_MINIMAL=yes 时 packages.additional"
+          " 整份跳过、一个不装；下面出现的成员均另有合法来源，非 additional 被装）", file=out)
     if by_base:
         print("       · 框架 rootfs 清单本身就有（官方 minimal 同款）: %s"
               % " ".join(by_base), file=out)
