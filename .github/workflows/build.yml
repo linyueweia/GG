@@ -1,0 +1,682 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# 本仓只有【一个】GitHub Actions 工作流（移植自 linyueweia/lyw-OS 的四合一结构，
+# T68M 线已实机验证；本文件只改 board/路径/判据，编排逻辑逐行同源）
+#
+# 一条 job 链（needs 串起来，结果互相可见）：
+#   upstream → roceos → dtb → build
+#   ① upstream：比对 jjm2473/armbian-easepi @ easepi-v26.02 的 HEAD 与 last-upstream-sha，
+#               变了就记录新指纹（GITHUB_TOKEN 推的提交不会触发新 run，不会递归）
+#   ② roceos  ：查官方 stable_arm/arm64 最新版 → 有新版本就重建本仓载荷、发本仓 release、
+#               改两处 pin 并推送。下游 build checkout 到**刚推的提交**。
+#   ③ dtb     ：只编板级 DTS 的快验。红了不开整机；
+#               判据与镜像自证同一口径（dts-lint + board-parity-check 42 条）
+#   ④ build   ：整机构建 + 产物上传 + 镜像自证
+#
+# 定时触发只有这一条链：上游无变化且 roceos 无新版 ⇒ 前三步几分钟跑完就结束。
+# 手动触发用 inputs.task 只做其中一段。
+# 判据/口径的唯一来源仍是 tools/ 下的脚本 —— 本文件只编排，不重复一份字面量。
+# ─────────────────────────────────────────────────────────────────────────────
+name: Build iNextOS for DC_A588（单一工作流：上游跟踪 / roceos 跟版 / DTB 快验 / 构建）
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: '任务：auto=全链｜check=只检查与跟版、不构建｜build=只构建｜dtb=只跑 DTB 快验'
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - check
+          - build
+          - dtb
+  push:
+    branches: [ main ]
+    paths-ignore:
+      # 仅自动记录上游指纹的提交：镜像内容不变，无需重建
+      - 'last-upstream-sha'
+  schedule:
+    # 每日 03:00（CST / UTC+8）一次跑完：上游跟踪 → roceos 跟版 → DTB 快验 → 构建（按需）
+    - cron: '0 19 * * *'
+
+# 同一个 ref 只允许一发在跑：新 push / dispatch 会顶掉在跑的那一发。
+concurrency:
+  group: a588-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# 上游指纹与 roceos pin 都要写回仓库 ⇒ contents: write（发 release 也是它）
+permissions:
+  contents: write
+
+jobs:
+  # ── ① 上游框架跟踪（jjm2473/armbian-easepi @ easepi-v26.02）────────────────────
+  upstream:
+    name: 上游跟踪（armbian-easepi @ easepi-v26.02）
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'workflow_dispatch' || inputs.task == 'auto' || inputs.task == 'check'
+    outputs:
+      changed: ${{ steps.cmp.outputs.changed }}
+      sha: ${{ steps.cmp.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: 比对上游 HEAD 与仓内记录的指纹
+        id: cmp
+        # 必须带 token：共享 runner 的出口 IP 匿名调 api.github.com 会被打到 403，
+        # 本 job 一红，下游就 skipped（T68M 线 lyw-hh run #28 实录）。token 走 env，不嵌进 run 文本。
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          UP=$(curl -fsSL --retry 3 --retry-delay 2 \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/jjm2473/armbian-easepi/branches/easepi-v26.02" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
+          OLD=$(cat last-upstream-sha 2>/dev/null | tr -d '\n' || echo none)
+          echo "上游 easepi-v26.02 HEAD : $UP"
+          echo "本仓库记录的指纹         : $OLD"
+          if [ "$UP" = "$OLD" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "上游无变化 ⇒ 本次不因上游触发构建。"
+          else
+            echo "changed=true"  >> "$GITHUB_OUTPUT"
+            echo "sha=$UP"       >> "$GITHUB_OUTPUT"
+            echo "上游已更新 ⇒ 本次构建最新框架。"
+          fi
+
+      - name: 记录新的上游指纹（手动「只检查」模式不写回）
+        if: steps.cmp.outputs.changed == 'true' && (github.event_name != 'workflow_dispatch' || inputs.task != 'check')
+        run: |
+          set -eu
+          echo "${{ steps.cmp.outputs.sha }}" > last-upstream-sha
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add last-upstream-sha
+          git commit -m "chore: 记录上游框架指纹 ${{ steps.cmp.outputs.sha }} [skip ci]"
+          git push origin HEAD:${{ github.ref_name }}
+
+  # ── ② roceos 跟版（跟官方在线升级通道，不跟固件镜像里的版本）──────────────────
+  roceos:
+    name: roceos 跟版（核对 → 重建载荷 → 发 release → 改两处 pin）
+    needs: upstream
+    if: |
+      always() && !cancelled()
+      && (github.event_name != 'workflow_dispatch' || inputs.task == 'auto' || inputs.task == 'check')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      new: ${{ steps.sync.outputs.new }}
+      version: ${{ steps.ver.outputs.version }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # upstream 可能刚推了 last-upstream-sha，取最新提交再改 pin
+          ref: ${{ github.ref_name }}
+
+      - name: 核对「镜像内置版本」vs 官方 stable_arm/arm64
+        id: ver
+        run: |
+          set +e
+          python3 tools/check-roceos.py --pinned official-roceos.txt --summary "$GITHUB_STEP_SUMMARY"
+          rc=$?
+          # 0=一致 1=落后（下一步自动跟版，这里不判红）2=输入/网络错误 ⇒ 红
+          case "$rc" in
+            0|1) ;;
+            *) echo "!! roceos 版本核对失败（rc=$rc）"; exit "$rc" ;;
+          esac
+          v=$(sed -n 's/^version:[[:space:]]*//p' official-roceos.txt | head -1)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "镜像内置 roceos = ${v}"
+
+      - name: 跟版（下官方包 → 按安装映射重建载荷 → 改两处 pin）
+        id: sync
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.task != 'check' }}
+        run: |
+          set +e
+          python3 tools/roceos-sync.py --repo DC_iNextOS
+          rc=$?
+          # 0=已最新 10=已重建并改好 pin 2=输入/网络/校验失败
+          case "$rc" in
+            0)  echo "已是最新，无需重建"; echo "new=0" >> "$GITHUB_OUTPUT" ;;
+            10) echo "new=1" >> "$GITHUB_OUTPUT" ;;
+            *)  echo "!! 跟版失败（rc=$rc）"; exit "$rc" ;;
+          esac
+
+      - name: 发本仓 release + 提交 pin + 推回主干
+        if: steps.sync.outputs.new == '1'
+        run: |
+          set -eu
+          . ./.roceos-sync.env
+          echo "新版本 $NEW_VERSION | 载荷 sha256=$NEW_SHA | roceos=$ROCEOS_SHA"
+          ls -l roceos-payload.tar.gz
+
+          if gh release view "$NEW_TAG" >/dev/null 2>&1; then
+            gh release upload "$NEW_TAG" roceos-payload.tar.gz --clobber
+          else
+            NOTE="官方包 $PKG_FILENAME（已按接口给的 sha256/size 校验）; roceos sha256=$ROCEOS_SHA; 由 build.yml 的 roceos job 自动生成"
+            gh release create "$NEW_TAG" roceos-payload.tar.gz \
+              --title "roceos 载荷 $NEW_VERSION" \
+              --notes "$NOTE"
+          fi
+
+          # 只 add 跟版脚本真正会改的两个文件。绝不能把 .github/workflows/** 带进这次
+          # 推送 —— GITHUB_TOKEN 没有 workflows 权限，带上必被 GitHub 拒（T68M 线实录）。
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add extensions/a588-roceos.sh official-roceos.txt
+          if git diff --cached --quiet; then
+            echo "pin 没有变化（可能已同步过），跳过提交"
+          else
+            if git diff --cached --name-only | grep -qE '^\.github/workflows/'; then
+              echo "!! 这次提交会改到 workflow（GITHUB_TOKEN 无 workflows 权限 ⇒ 推送必被拒）:"
+              git diff --cached --name-only | grep -E '^\.github/workflows/'
+              exit 1
+            fi
+            git commit -m "chore(roceos): 跟官方 $NEW_VERSION —— 载荷重建 + pin 同步（自动）"
+            git push origin HEAD:${GITHUB_REF_NAME}
+          fi
+
+          echo "下游 build 将使用刚推送的提交（ref=${GITHUB_REF_NAME}）"
+
+  # ── ③ 板级 DTB 快验 ─────────────────────────────────────────────────────────
+  # DTS 的 include/label/宏错只有内核树里的 cpp+dtc 才报，代价是整轮构建；
+  # 而 dts-lint 只挡纯文本形态错。这里用**与内核同款的 cpp+dtc** 编一次板级 DTB，
+  # 编不过就停，别开整机。取树用 codeload tar 片段（sparse clone 会漏软链文件）。
+  dtb:
+    name: DTB 快验（只编板级 DTS + 板级判据）
+    if: |
+      (github.event_name != 'workflow_dispatch' || inputs.task == 'auto' || inputs.task == 'dtb')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout board adaptation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          path: a588
+
+      - name: Install dtc / cpp
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq device-tree-compiler
+          dtc --version
+
+      - name: 判据自测（负例不响 = 判据没在干活）
+        run: |
+          set -e
+          echo "--- dts-lint 自测 + 板级 DTS 语法门 ---"
+          python3 a588/tools/dts-lint.py --selftest
+          python3 a588/tools/dts-lint.py a588/patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dts
+          python3 a588/tools/dts-lint.py a588/patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dtsi
+
+          echo "--- board-parity-check 自测（内存合成 DTB + 字节级负例）---"
+          python3 a588/tools/board-parity-check.py --selftest
+
+      - name: 取内核树里的 dts / dt-bindings（codeload tar 片段）
+        run: |
+          set -e
+          curl -fL --retry 3 -o /tmp/kern.tar.gz \
+            https://codeload.github.com/armbian/linux-rockchip/tar.gz/refs/heads/rk-6.1-rkr5.1
+          ls -lh /tmp/kern.tar.gz
+          mkdir -p kern
+          tar -xzf /tmp/kern.tar.gz -C kern --strip-components=1 --wildcards \
+              '*/arch/arm64/boot/dts/rockchip/*' \
+              '*/include/dt-bindings/*' \
+              '*/include/uapi/linux/*' \
+              '*/scripts/dtc/include-prefixes/*'
+          du -sh kern/arch/arm64/boot/dts/rockchip kern/include/dt-bindings
+          ls -l kern/scripts/dtc/include-prefixes/dt-bindings
+
+      - name: 用内核同款 cpp + dtc 编译板级 DTB
+        run: |
+          set -e
+          cp a588/patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dts kern/arch/arm64/boot/dts/rockchip/
+          cp a588/patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dtsi kern/arch/arm64/boot/dts/rockchip/
+          cd kern
+          # 与 scripts/Makefile.lib 的 dtc_cpp_flags 同款（多给两条兜底 include 路径）
+          cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
+              -I scripts/dtc/include-prefixes \
+              -I arch/arm64/boot/dts/rockchip \
+              -I include/dt-bindings \
+              -I include \
+              arch/arm64/boot/dts/rockchip/rk3588-dc-a588.dts -o /tmp/board.prev.dts
+          dtc -I dts -O dtb -o /tmp/rk3588-dc-a588.dtb /tmp/board.prev.dts
+          ls -l /tmp/rk3588-dc-a588.dtb
+          md5sum /tmp/rk3588-dc-a588.dtb
+
+      - name: 板级 DTB 断言（42 条，判据 = tools/board-parity-check.py）
+        run: |
+          set -e
+          python3 a588/tools/board-parity-check.py /tmp/rk3588-dc-a588.dtb
+
+      - name: 上传 DTB（本机可复核，也是整机构建的对照件）
+        uses: actions/upload-artifact@v4
+        with:
+          name: a588-dtb
+          path: |
+            /tmp/rk3588-dc-a588.dtb
+            /tmp/board.prev.dts
+          if-no-files-found: error
+
+  build:
+    name: Build iNextOS image (DC A588 / RK3588)
+    needs: [upstream, roceos, dtb]
+    if: |
+      always() && !cancelled()
+      && needs.dtb.result != 'failure'
+      && (github.event_name != 'workflow_dispatch' || inputs.task == 'auto' || inputs.task == 'build')
+      && (github.event_name != 'schedule' || needs.upstream.outputs.changed == 'true' || needs.roceos.outputs.new == '1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout board adaptation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          path: a588
+
+      - name: Checkout iNextOS build framework (armbian-easepi)
+        uses: actions/checkout@v4
+        with:
+          repository: jjm2473/armbian-easepi
+          ref: easepi-v26.02
+          path: build
+
+      - name: Inject DC_A588 board support
+        run: |
+          set -e
+          cp -v a588/config/boards/dc-a588.csc build/config/boards/
+          mkdir -p build/patch/kernel/rk35xx-vendor-6.1/dt
+          cp -v a588/patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dts \
+                build/patch/kernel/rk35xx-vendor-6.1/dt/
+          cp -v a588/patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dtsi \
+                build/patch/kernel/rk35xx-vendor-6.1/dt/
+          echo "--- board config (dc-a588.csc):"
+          cat build/config/boards/dc-a588.csc
+          echo "--- dts head:"
+          head -20 build/patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dts
+          echo "--- dts critical markers:"
+          grep -nE '&gmac0|&pcie2x1l[01]|&sata0|&hdmirx_ctrler|dcztl,dc-a588' \
+                build/patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dts || true
+          # DDR/BL31 固件：本板沿用框架 RK3588 默认（rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.18.bin
+          # + bl31_v1.48 —— 与官方 easepi-r2/H88K 同款，未实机证伪前不擅自改）。
+          # T68M 线的教训（默认 DDR 在某板上训练失败 → 完全无输出）在 A588 上尚无证据，
+          # 会在镜像自证里核对内嵌固件指纹，若实机无输出再走 T68M 的换 blob 路线。
+          DDRINC=build/config/sources/families/include/rockchip64_common.inc
+          grep -n 'rk3588_ddr' "$DDRINC" | sed 's/^/    DDR 默认: /'
+
+      - name: Board DTS syntax gate
+        # 板级 DTS 语法门（1 秒）—— T68M 线两次事故（run #62/#65）都是纯文本可判定的错，
+        # 却等内核 make 阶段才报，白烧 57/60 分钟。这里 1 秒判死；真正的 dtc 编译由内核 make 兜底。
+        run: |
+          set -e
+          echo "--- 板级 DTS 语法门（含判据自测）---"
+          python3 a588/tools/dts-lint.py --selftest
+          python3 a588/tools/dts-lint.py a588/patch/kernel/rk35xx-vendor-6.1/dt/*.dts
+          python3 a588/tools/dts-lint.py a588/patch/kernel/rk35xx-vendor-6.1/dt/*.dtsi
+          echo "    ✅ 板级 DTS 语法形态通过"
+          echo "--- GPT 元数据判据自测（写卡后必跑的那把工具的负例自测）---"
+          python3 a588/tools/gpt-fix.py --selftest
+          echo "    ✅ gpt-fix 判据自测通过"
+          echo "--- 板级对齐判据自测（合成 DTB 正例 + 字节级负例）---"
+          python3 a588/tools/board-parity-check.py --selftest
+          echo "    ✅ board-parity 判据自测通过"
+
+      - name: Self-test packages parity gate
+        run: |
+          set -e
+          python3 a588/tools/packages-parity-check.py --selftest
+
+      - name: Fetch roceos web-UI payload into userpatches/overlay
+        # 官方 iNextOS 镜像自带 roceos 网页后台，本仓经 userpatches/overlay
+        # （chroot 内即 /tmp/overlay）交给 a588-roceos 扩展在构建阶段装进镜像。
+        # pin 只存两处：official-roceos.txt（真源）+ 扩展里的 ROCEOS_PAYLOAD_SHA256（构建期自证）。
+        run: |
+          set -e
+          PIN=a588/official-roceos.txt
+          URL=$(sed -n 's/^payload_url:[[:space:]]*//p' "$PIN" | head -1)
+          SHA=$(sed -n 's/^payload_sha256:[[:space:]]*//p' "$PIN" | head -1)
+          [ -n "$URL" ] && [ -n "$SHA" ] || { echo "!! $PIN 缺 payload_url / payload_sha256"; exit 1; }
+          # 两处 pin 必须同值（漂移即红，别等到镜像自证才发现）
+          grep -qF "$SHA" a588/extensions/a588-roceos.sh \
+            || { echo "!! 扩展里的 ROCEOS_PAYLOAD_SHA256 与 $PIN 不一致"; exit 1; }
+          echo "载荷 $URL"
+          echo "期望 sha256 $SHA"
+          mkdir -p build/userpatches/overlay
+          # 下载会静默截断（T68M 线实测 92MB 只下到 67MB 而 urlopen 正常返回）⇒ 重试 + sha 双校验
+          curl -fsSL --retry 3 --retry-delay 2 -o build/userpatches/overlay/roceos-payload.tar.gz "$URL"
+          echo "$SHA  build/userpatches/overlay/roceos-payload.tar.gz" | sha256sum -c -
+          # 扩展放在 userpatches/extensions/ —— 框架会自动搜索并加载该目录。
+          # 用扩展的 post_post_debootstrap_tweaks 钩子（官方 istorenext 扩展同款阶段）安装，
+          # 而不是 customize-image.sh：实测后者建的 systemd 启用链接会被后续流程清掉。
+          mkdir -p build/userpatches/extensions
+          cp -v a588/extensions/a588-roceos.sh build/userpatches/extensions/
+          # 关键：框架只加载【可执行】的扩展脚本，权限不对会被静默跳过
+          chmod +x build/userpatches/extensions/*.sh
+          ls -l build/userpatches/extensions/
+          ls -lh build/userpatches build/userpatches/overlay build/userpatches/extensions
+          echo "--- 载荷关键文件抽查:"
+          tar tzf build/userpatches/overlay/roceos-payload.tar.gz \
+            | grep -E 'opt/roceos/roceos$|opt/roceos/www/index.html|roceos-ai/server.py|roceos-ai/librkllmrt.so|system/roceos.*\.service|sites-available/roceos.conf|ssl/roceos.key'
+
+      - name: Set up QEMU (binfmt_misc for arm64 cross-build)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64,arm
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Build iNextOS image
+        run: |
+          cd build
+          # 注释必须放在整条命令【之前】：放进 "\" 续行之间会把后续参数整段注释掉
+          # ENABLE_EXTENSIONS 是扩展白名单（框架逐个 enable_extension），必须含自建扩展
+          # BUILD_MINIMAL=yes —— 与官方发布件同口径（官方文件名正是 *_minimal.img.xz）
+          # COMPRESS_OUTPUTIMAGE 只出 sha,img（不预压 xz）：下一条 step 会挂载镜像改内容，
+          #   改完在 post-process 末尾统一压一次（唯一一次压缩）。
+          ./compile.sh build \
+            BOARD=dc-a588 \
+            BRANCH=vendor \
+            RELEASE=trixie \
+            ENABLE_EXTENSIONS="istorenext,a588-roceos" \
+            BUILD_MINIMAL=yes \
+            BUILD_DESKTOP=no \
+            KERNEL_CONFIGURE=no \
+            COMPRESS_OUTPUTIMAGE="sha,img" \
+            SHARE_LOG=yes \
+            EXPERT=yes
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Post-process image (verify U-Boot / DDR / DTB / 自证)
+        run: |
+          set -e
+          IMG=$(ls build/output/images/*.img | head -n1)
+          [ -n "$IMG" ] || { echo "!! output image not found"; exit 1; }
+          # (0a) 包集合必须与官方 minimal 同口径：镜像文件名带 _minimal 才说明
+          #      BUILD_MINIMAL=yes 真生效（框架 rootfs-to-image.sh:21 用这个后缀）。
+          case "$IMG" in
+            *_minimal*) echo "    ✅ 镜像名含 _minimal（与官方发布件同口径）" ;;
+            *) echo "!! 镜像名不含 _minimal：BUILD_MINIMAL 没有传 yes，会装进官方没有的一整批包"; exit 1 ;;
+          esac
+          echo "target image: $IMG"; ls -lh "$IMG"
+          # (0b) GPT 自检：本仓是 msdos 表，工具会直接跳过并打印说明。
+          python3 a588/tools/gpt-fix.py "$IMG" || { echo "!! 镜像 GPT 元数据不自洽"; exit 1; }
+          # (0c) 回归断言：分区表必须是 msdos（MBR）。
+          python3 - "$IMG" <<'PY'
+          import sys
+          f = open(sys.argv[1], 'rb')
+          f.seek(512); sig = f.read(8)
+          f.seek(446); mtype = f.read(16)[4]
+          if sig == b'EFI PART' or mtype == 0xEE:
+              sys.exit('!! 分区表是 GPT：写卡后需要人工修补备份头，已禁止（应为 IMAGE_PARTITION_TABLE="msdos"）')
+          print('    ✅ 分区表 = msdos（MBR）—— 无备份头/末可用扇区可失配，写卡零步骤')
+          PY
+
+          # (0) 引导件来源校验：确认 idbloader 内嵌的 DDR 固件是框架 RK3588 默认版本。
+          #     A588 未实机证伪过默认 blob；先核对"嵌入的确实是预期那颗"，指纹断言
+          #     留到实机验证后再收紧（T68M 路线：实机无输出 → 换 blob → 逐字节断言）。
+          echo "--- (0) 校验镜像内嵌 DDR 固件 ---"
+          sudo python3 - "$IMG" <<'PYEOF'
+          import sys, hashlib, pathlib, glob
+          with open(sys.argv[1], 'rb') as fh:
+              fh.seek(0x8000)
+              region = fh.read(0x36000 - 0x8000)      # 只读引导区，避免读入整个镜像
+          hits = []
+          for f in sorted(pathlib.Path('build/cache/sources/rkbin-tools/rk35').glob('rk3588_ddr_*.bin')):
+              blob = f.read_bytes()
+              off = region.find(blob)
+              if off >= 0:
+                  hits.append((f.name, off, len(blob)))
+          for name, off, n in hits:
+              print(f"  命中 {name} @ {hex(0x8000 + off)} ({n} 字节)")
+          if not hits:
+              sys.exit("  !! 镜像引导区内未找到任何已知 RK3588 DDR 固件")
+          want = [h for h in hits if h[0].startswith('rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.18')]
+          if not want:
+              sys.exit("  !! DDR 固件不是框架默认 rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.18 —— "
+                       "若为有意更换请同步更新本断言与 README")
+          name, off, n = want[0]
+          print(f"  ✅ DDR 固件 = 框架默认 {name}（sha256 前 16 位 = "
+                f"{hashlib.sha256(open('build/cache/sources/rkbin-tools/rk35/' + name,'rb').read()).hexdigest()[:16]}…）")
+          PYEOF
+
+          LOOP=$(sudo losetup -f --show -P "$IMG")
+          echo "loop: $LOOP"
+
+          echo "--- verify U-Boot FIT magic @8MiB:"
+          sudo dd if="$LOOP" bs=1 skip=$((8*1024*1024)) count=4 status=none | xxd | head -1
+
+          sudo mkdir -p /mnt/ib
+          sudo mount ${LOOP}p1 /mnt/ib
+
+          ROOT_UUID=$(sudo blkid -s UUID -o value ${LOOP}p2)
+          echo "rootfs UUID: $ROOT_UUID"
+
+          # (2) DTB: 只认 armbian/内核自己产出的那份（由本仓 DTS 编译）。
+          #     产不出 DTB 说明构建异常，必须直接失败而不是塞旧件兜底。
+          if [ ! -f /mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb ]; then
+            echo "!! armbian 未产出 rk3588-dc-a588.dtb —— 构建异常，拒绝用仓库旧件兜底"; exit 1
+          else
+            echo "--- armbian-generated DTB kept as-is ---"
+          fi
+          ls -l /mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
+          md5sum /mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
+
+          # ── 全部 DTB 断言：单点化到 tools/board-parity-check.py（42 条，语义绑定）──
+          DT=/mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
+          echo "--- DTB 自证（判据 = tools/board-parity-check.py，共 42 条）---"
+          python3 a588/tools/board-parity-check.py "$DT" \
+            || { echo "!! DTB 自证失败（见上面逐条 ❌）"; exit 1; }
+
+          # 更新防护 + ttyFIQ0 屏蔽 + 网络栈对齐 —— 全在根分区 (p2)
+          PROT=/mnt/pr
+          sudo mkdir -p "$PROT"
+          sudo mount "${LOOP}p2" "$PROT"
+          if grep -q '^Pin-Priority: -1' "$PROT/etc/apt/preferences.d/10-inextos-firmware-conflict" 2>/dev/null; then
+            echo "    ✅ apt 禁止清单(10-inextos-firmware-conflict) 就位"
+          else
+            echo "    ❌ 缺少 apt 禁止清单，更新流程可能再次删除 armbian-firmware"; dfail=1
+          fi
+          dfail=0
+          for p in firmware-ath9k-htc firmware-atheros firmware-carl9170 firmware-iwlwifi \
+                   firmware-libertas firmware-mediatek firmware-misc-nonfree firmware-sof-signed \
+                   firmware-ti-connectivity; do
+            if awk -v pkg="$p" '/^Package: /{cur=$2} /^Version: /{if(cur==pkg && $2 ~ /\+inextos1$/){found=1}} END{exit !found}' \
+                 "$PROT/var/lib/dpkg/status" 2>/dev/null; then
+              echo "    ✅ 空壳固件包 ${p} (+inextos1)"
+            else
+              echo "    ❌ 缺少空壳固件包 ${p}（依赖检查会失败并触发危险安装）"; dfail=1
+            fi
+          done
+          if [ -L "$PROT/etc/systemd/system/serial-getty@ttyFIQ0.service" ]; then
+            echo "    ✅ ttyFIQ0 getty 已屏蔽"
+          else
+            echo "    ❌ ttyFIQ0 getty 未屏蔽（启动会等设备超时）"; dfail=1
+          fi
+
+          # ── 网络栈对齐官方标准（出厂不带 NetworkManager）+ 唯一自定义 .default-network=eth0 ──
+          if [ -e "$PROT/usr/sbin/NetworkManager" ] || [ -e "$PROT/usr/bin/nmcli" ]; then
+            echo "    ❌ NetworkManager 二进制仍在（未对齐官方标准）"; dfail=1
+          fi
+          for p in network-manager network-manager-openvpn netplan.io chrony; do
+            if grep -q "^Package: ${p}\$" "$PROT/var/lib/dpkg/status" 2>/dev/null; then
+              echo "    ❌ 多余网络包 ${p}（官方标准镜像不含）"; dfail=1
+            fi
+          done
+          if [ -d "$GITHUB_WORKSPACE/build/config/cli" ]; then
+            export BUILD_TREE="$GITHUB_WORKSPACE/build"
+            PACKAGES_EXTENSION_FILES="$(printf '%s ' $GITHUB_WORKSPACE/build/extensions/istorenext.sh $GITHUB_WORKSPACE/build/userpatches/extensions/*.sh)"
+            export PACKAGES_EXTENSION_FILES
+            if ! python3 a588/tools/packages-parity-check.py --root "$PROT" --build-tree "$BUILD_TREE" --release "${RELEASE:-trixie}" --arch arm64 $(for f in $PACKAGES_EXTENSION_FILES; do echo --extension "$f"; done); then
+              echo "    ❌ 包集合与官方 minimal 口径不一致（上述包没有任何合法来源）"; dfail=1
+            fi
+          else
+            echo '    !! 没有构建树，包集合口径无法核对（不给假绿）'; dfail=1
+          fi
+          if [ -e "$PROT/etc/systemd/system/multi-user.target.wants/NetworkManager.service" ]; then
+            echo "    ❌ NetworkManager 仍被启用"; dfail=1
+          fi
+          if [ -e "$PROT/etc/NetworkManager/NetworkManager.conf" ] || [ -d "$PROT/etc/netplan" ]; then
+            echo "    ❌ NM/netplan 配置残留"; dfail=1
+          fi
+          for s in networking dnsmasq; do
+            if [ -L "$PROT/etc/systemd/system/multi-user.target.wants/${s}.service" ]; then
+              echo "    ✅ ${s}.service 启用"
+            else
+              echo "    ❌ ${s}.service 未启用（官方网络栈缺失）"; dfail=1
+            fi
+          done
+
+          # smartmontools「包在、不启用」= 官方口径（csc 的钩子删链，此处反向断言把关）
+          if [ -e "$PROT/etc/systemd/system/multi-user.target.wants/smartmontools.service" ] ||
+             [ -L "$PROT/etc/systemd/system/multi-user.target.wants/smartmontools.service" ]; then
+            echo "    ❌ smartmontools 被启用（官方不启用，开机必 failed）"; dfail=1
+          else
+            echo "    ✅ smartmontools 未启用（与官方一致：包在、不启用）"
+          fi
+          if ! grep -q "^Package: smartmontools$" "$PROT/var/lib/dpkg/status" 2>/dev/null; then
+            echo "    ❌ smartmontools 包缺失（官方发行该包，应只 disable 不要卸载）"; dfail=1
+          fi
+          if [ -L "$PROT/etc/systemd/system/networking.service.wants/istorenext-init-network.service" ]; then
+            echo "    ✅ istorenext-init-network 挂接 networking.service"
+          else
+            echo "    ❌ istorenext-init-network 未挂 networking.service"; dfail=1
+          fi
+          if grep -q 'KERNELS=="fe1b0000.ethernet", NAME:="eth0"' "$PROT/etc/udev/rules.d/70-persistent-net.rules" 2>/dev/null; then
+            echo "    ✅ udev 网卡命名（eth0=fe1b0000 / eth1=0003:31:00.0）"
+          else
+            echo "    ❌ udev 网卡命名规则缺失/错误"; dfail=1
+          fi
+          if [ "$(sudo cat "$PROT/root/.default-network" 2>/dev/null)" = "DEFAULT_INTERFACE=eth0" ]; then
+            echo "    ✅ .default-network = DEFAULT_INTERFACE=eth0（唯一自定义）"
+          else
+            echo "    ❌ .default-network 不是 DEFAULT_INTERFACE=eth0（缺 sudo？/root=0700）"; dfail=1
+          fi
+          if [ "$(sudo cat "$PROT/etc/eth_order" 2>/dev/null)" = "fe1b0000.ethernet,0003:31:00.0" ]; then
+            echo "    ✅ /etc/eth_order 顺序表"
+          else
+            echo "    ❌ /etc/eth_order 内容不符"; dfail=1
+          fi
+          # 网卡配置全部在 DTS 里 ⇒ 镜像中不得再有任何网卡运行时补丁件
+          for f in usr/local/sbin/a588-gmac-delay usr/local/sbin/a588-eee-off \
+                   etc/systemd/system/a588-gmac-delay.service \
+                   etc/systemd/system/eth-eee-off.service \
+                   etc/systemd/system/gmac-phy-hold.service \
+                   etc/modprobe.d/r8125-eee.conf; do
+            if [ -e "$PROT/${f}" ]; then
+              echo "    ❌ 仍有网卡运行时补丁件 $f（应只由 DTS 承担）"; dfail=1
+            else
+              echo "    ✅ 无 $f"
+            fi
+          done
+          if [ -x "$PROT/usr/sbin/ethtool" ]; then
+            echo "    ✅ ethtool 在位（与官方基线一致）"
+          else
+            echo "    ❌ ethtool 缺失（与官方基线不一致）"; dfail=1
+          fi
+          [ "$dfail" = 0 ] || { echo "!! 网络栈对齐 / .default-network / 更新防护自证失败"; exit 1; }
+          echo "    ✅ 网络栈对齐官方标准 + .default-network=eth0 + 更新防护自证通过"
+
+          sudo umount "$PROT"
+
+          # (3) armbianEnv.txt: keep armbian's own file; only append what is missing.
+          if [ -f /mnt/ib/armbianEnv.txt ]; then
+            grep -q '^fdtfile=' /mnt/ib/armbianEnv.txt || echo "fdtfile=rockchip/rk3588-dc-a588.dtb" | sudo tee -a /mnt/ib/armbianEnv.txt >/dev/null
+            grep -q '^rootdev=' /mnt/ib/armbianEnv.txt || echo "rootdev=UUID=${ROOT_UUID}" | sudo tee -a /mnt/ib/armbianEnv.txt >/dev/null
+          else
+            echo "!! armbianEnv.txt missing; generating a minimal one"
+            {
+              echo "verbosity=1"
+              echo "bootlogo=false"
+              echo "console=both"
+              echo "extraargs=cma=256M"
+              echo "overlay_prefix=rk35xx"
+              echo "fdtfile=rockchip/rk3588-dc-a588.dtb"
+              echo "rootdev=UUID=${ROOT_UUID}"
+              echo "rootfstype=ext4"
+            } | sudo tee /mnt/ib/armbianEnv.txt >/dev/null
+          fi
+          echo "--- armbianEnv.txt ---"; cat /mnt/ib/armbianEnv.txt
+
+          sync
+          sudo umount /mnt/ib
+
+          # (4) roceos 网页后台自证：应用本体 / 服务启用 / nginx 站点 / Flask 栈。
+          echo "--- (4) 校验 roceos 网页后台（构建阶段注入结果） ---"
+          sudo mkdir -p /mnt/ir
+          sudo mount ${LOOP}p2 /mnt/ir
+          rfail=0
+          for f in opt/roceos/roceos opt/roceos/www/index.html opt/roceos-ai/server.py \
+                   opt/roceos-ai/librkllmrt.so \
+                   etc/systemd/system/roceos.service etc/systemd/system/roceos-ai.service \
+                   etc/systemd/system/roceos-vision.service \
+                   etc/nginx/sites-available/roceos.conf etc/nginx/ssl/roceos.crt etc/nginx/ssl/roceos.key; do
+            if [ -e "/mnt/ir/$f" ]; then printf "    ✅ %s\n" "$f"; else printf "    ❌ 缺 %s\n" "$f"; rfail=1; fi
+          done
+          for s in roceos roceos-ai roceos-vision; do
+            if [ -L "/mnt/ir/etc/systemd/system/multi-user.target.wants/${s}.service" ]; then
+              printf "    ✅ %s.service 已启用\n" "$s"
+            else
+              printf "    ❌ %s.service 未启用\n" "$s"; rfail=1
+            fi
+          done
+          if [ -L /mnt/ir/etc/nginx/sites-enabled/roceos.conf ]; then
+            echo "    ✅ nginx 站点已启用"; else echo "    ❌ nginx 站点未启用"; rfail=1; fi
+          if [ -L /mnt/ir/etc/nginx/sites-enabled/default ] || [ -e /mnt/ir/etc/nginx/sites-enabled/default ]; then
+            echo "    ❌ default 站点仍在（与 roceos.conf 抢 default_server，nginx 会起不来）"; rfail=1
+          else
+            echo "    ✅ default 站点已移除"
+          fi
+          echo "--- 主程序架构:"; file /mnt/ir/opt/roceos/roceos | sed 's/^/    /'
+          echo "--- Flask 栈（chroot 实测导入，依赖前面注册的 QEMU binfmt）:"
+          sudo chroot /mnt/ir /usr/bin/python3 -c "import importlib.metadata as md; print('    ' + ' '.join(f'{p}={md.version(p)}' for p in ('flask','werkzeug','jinja2','itsdangerous','markupsafe','blinker')))" \
+            || { echo "    !! Flask 栈不可导入"; rfail=1; }
+          sudo umount /mnt/ir
+          [ "$rfail" = 0 ] || { echo "!! roceos 网页后台自证失败"; exit 1; }
+          echo "    ✅ roceos 网页后台自证通过"
+
+          sudo losetup -d "$LOOP"
+
+          # 收尾：GPT 元数据自洽化 + 复检（本仓 MBR 表 → 工具直接跳过，仅为回归兜底）。
+          python3 a588/tools/gpt-fix.py "$IMG" --apply || { echo "!! 镜像 GPT 自洽化失败"; exit 1; }
+
+          # 唯一一次压缩：镜像在本 step 里被改过，必须在改完之后压。
+          # 顺序：先算 .img 校验 → 再压缩 → 最后算 .xz 校验。
+          IMGDIR="$(cd "$(dirname "${IMG}")" && pwd)"; IMGBASE="$(basename "${IMG}")"
+          echo "--- 先按当前内容重算 .img 校验"
+          sudo sh -c "cd '${IMGDIR}' && sha256sum '${IMGBASE}' > '${IMGBASE}.sha'"
+          echo "compressing (唯一一次)..."; rm -f "${IMG}.xz"; sudo xz -T0 "${IMG}"; ls -lh "${IMG}.xz"
+          echo "--- 压缩后重算 .xz 校验"
+          sudo sh -c "cd '${IMGDIR}' && sha256sum '${IMGBASE}.xz' > '${IMGBASE}.xz.sha'"
+          echo "--- 最终校验文件:"
+          sudo sh -c "cat '${IMGDIR}/${IMGBASE}.sha' '${IMGDIR}/${IMGBASE}.xz.sha'"
+
+      - name: Show outputs
+        if: always()
+        run: |
+          echo "=== output tree ==="
+          find build/output -maxdepth 3 -type f 2>/dev/null | head -50 || true
+
+      - name: Upload iNextOS artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inextos-dc-a588
+          path: |
+            build/output/images/*.img.xz
+            build/output/images/*.sha
+            build/output/debs/*.deb
+          if-no-files-found: warn
+          retention-days: 14

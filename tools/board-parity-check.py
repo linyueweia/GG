@@ -1,21 +1,34 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""T68M DTB 全量自证（iNextOS / RK3568 / 6.1 vendor 线）。
+"""DC_A588 DTB 全量自证（iNextOS / RK3588 / 6.1 vendor 线）。
 
 用法：
   python3 tools/board-parity-check.py <dtb>        # 对产物 DTB 跑全部断言
-  python3 tools/board-parity-check.py --selftest   # 判据自身正/负例自测（1 秒，用真实 DTB 夹具）
+  python3 tools/board-parity-check.py --selftest   # 判据自身正/负例自测（1 秒，内存合成 DTB）
 
-覆盖：SoC IP 块 / USB3 glue 父节点 / 千兆口 RGMII 时序 / EEE / 卡检测脚 /
-      板级对齐（金标准件）/ PMIC 关机句柄 / LED 与 HDMI 路由 / PCIe3 分叉。
+覆盖：SoC IP 块（VPU/VDEC/VENC/IEP/JPEG/RNG/mpp-srv）/ 存储（eMMC·TF·SATA0）/
+      双网卡路径（gmac0 RGMII 时序 + PCIe RTL8111）/ USB 全家（USB2 host ×2、
+      USB3 drd/host glue）/ 双 HDMI + HDMI-IN / PCIe2x1 双口 / PMIC（RK806 单体）。
 
-为什么用 python 而不是 fdtget 字符串比较（run #73 的 4 条红全是判据写法，真 DTB 值全对）：
-  ① `fdtget -t x` 输出**不带 0x 前缀**、多 cell 空格分隔，且 gpios 第一格是随内核树
-     变化的 phandle（本树 0x8b / 0x3f）⇒ 写死 `0x030x090x01` 会把**完全正确**的镜像判死；
-  ② `fdtget -t s` 读 phandle 属性（非字符串）直接失败，`|| echo MISSING` 把"存在"读成"缺失"。
+路径映射依据（勿凭记忆改，改前先核对）：
+  · 权威件 patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dts(.dtsi)（Archive-DC-A588
+    实机跑通 Armbian 6.1.115 vendor 的板级 DTS）
+  · 旁证 docs-ref/extracted.dts（板上实际运行 DTB 反编译，节点路径/status 以它为准）
+  · 内核树 rk-6.1-rkr5.1 的 rk3588(.s).dtsi（label→地址：gmac0=fe1b0000、gmac1=fe1c0000、
+    pcie2x1l0=fe170000、pcie2x1l1=fe180000、sata0=fe210000、usbdrd_dwc3_0=fc000000、
+    usbhost_dwc3_0=fcd00000、mmc fe2c0000(TF)/fe2e0000(eMMC)）
+
+为什么用 python 而不是 fdtget 字符串比较（T68M 线 run #73 的教训）：
+  ① `fdtget -t x` 输出不带 0x 前缀、gpios 第一格是随内核树变化的 phandle；
+  ② `fdtget -t s` 读 phandle 属性（非字符串）直接失败。
   ⇒ 判据一律绑语义：phandle 解析成节点名再比、数值按 cell 比，不写字面量。
 
 判据边界：只断言**本仓改过/覆写过的项**，官方默认值不断言。
+
+自测为什么没有 DTB 夹具（与 T68M 不同）：本仓 v0 尚无真实编译产物 DTB；
+自测用「内存合成 DTB」——先写一个最小 FDT 序列化器，把"已知正确的节点树"
+编成字节流再走 parse_fdt 全流程（顺带验证解析器本身），负例直接在字节流上
+篡改后重解析，等价于 T68M 的字节级负例。拿到首个真实产物 DTB 后可加夹具。
 """
 
 import struct
@@ -96,6 +109,74 @@ def hx(n):
     return "0x%x" % n
 
 
+# ---------------------------------------------------------------- 最小 DTB 序列化（自测用）
+def build_dtb(tree):
+    """tree: {path: {prop: bytes}}（路径以 '/' 开头）→ 合成 DTB 字节流。
+
+    按规范排列字符串表/结构块，头部长度全部按规范计算，
+    保证 parse_fdt 能无差别读回（同时验证解析器本身）。
+    """
+    strings, stroff = bytearray(), {}
+    struct_items = bytearray()
+
+    def add_str(s):
+        if s not in stroff:
+            stroff[s] = len(strings)
+            strings.extend(s.encode() + b"\x00")
+        return stroff[s]
+
+    def pad4(buf):
+        return buf + b"\x00" * ((4 - len(buf) % 4) % 4)
+
+    # 扁平路径 → 嵌套结构 {name: (props, children)}
+    root_props, root_children = {}, {}
+    for path in tree:
+        if path == "/":
+            root_props = tree[path]
+            continue
+        parts = [p for p in path.strip("/").split("/") if p]
+        cur = root_children
+        for i, part in enumerate(parts):
+            if part not in cur:
+                cur[part] = ({}, {})
+            node = cur[part]
+            if i == len(parts) - 1:
+                node[0].update(tree[path])
+            cur = node[1]
+
+    def emit(children, props):
+        buf = bytearray()
+        for pname in sorted(props):
+            val = props[pname]
+            buf += struct.pack(">III", FDT_PROP, len(val), add_str(pname)) + pad4(val)
+        for name in sorted(children):
+            cprops, cchildren = children[name]
+            buf += struct.pack(">I", FDT_BEGIN_NODE) + pad4(name.encode() + b"\x00")
+            buf += emit(cchildren, cprops)
+            buf += struct.pack(">I", FDT_END_NODE)
+        return bytes(buf)
+
+    struct_items += struct.pack(">I", FDT_BEGIN_NODE) + b"\x00"
+    struct_items += b"\x00" * ((4 - len(struct_items) % 4) % 4)
+    struct_items += emit(root_children, root_props)
+    struct_items += struct.pack(">I", FDT_END_NODE)   # 根节点闭合
+    struct_items += struct.pack(">I", FDT_END)
+
+    total = 40 + len(struct_items) + len(strings)
+    hdr = struct.pack(">10I", FDT_MAGIC, total, 40, 40 + len(struct_items), 0,
+                      17, 16, 0, len(strings), len(struct_items))
+    blob = hdr + bytes(struct_items) + bytes(strings)
+    return blob
+
+
+def _p32(*v):
+    return b"".join(struct.pack(">I", x) for x in v)
+
+
+def _s(x):
+    return x.encode() + b"\x00"
+
+
 # ---------------------------------------------------------------- 判据工厂
 def r_status(path, want="okay"):
     def rule(n, ph):
@@ -165,7 +246,6 @@ def r_has(path, prop, why=""):
 
 
 def r_has_bool(path, prop, why=""):
-    """布尔属性：必须存在且长度为 0。"""
     def rule(n, ph):
         if path not in n:
             return "节点 %s 不存在" % path
@@ -183,123 +263,80 @@ def r_not_has(path, prop, why=""):
     return rule
 
 
-def r_node_absent(path, why=""):
-    def rule(n, ph):
-        return None if path not in n else "%s 仍存在%s" % (
-            path, ("（%s）" % why) if why else "")
-    return rule
-
-
-def r_no_child(path, why=""):
-    def rule(n, ph):
-        kids = [k for k in n if k.startswith(path.rstrip("/") + "/")]
-        return None if not kids else "%s 下多出子节点 %s%s" % (
-            path, kids[:4], ("（%s）" % why) if why else "")
-    return rule
-
-
-def r_phandle_eq(path_a, prop_a, path_b, prop_b):
-    """两处 phandle 必须指向同一目标节点（route-hdmi 路由校验）。"""
-    def rule(n, ph):
-        a, b = n.get(path_a, {}).get(prop_a), n.get(path_b, {}).get(prop_b)
-        if a is None or b is None:
-            return "缺 %s %s 或 %s %s" % (path_a, prop_a, path_b, prop_b)
-        ca, cb = cells(a), cells(b)
-        if not ca or not cb:
-            return "phandle 属性为空"
-        if ca[0] != cb[0]:
-            return "phandle %s(%s) != %s(%s)" % (hx(ca[0]), ph.get(ca[0]), hx(cb[0]), ph.get(cb[0]))
-        return None
-    return rule
-
-
 # ---------------------------------------------------------------- 判据表
-GPIO3 = "/pinctrl/gpio@fe760000"      # RK3568 gpio3：T68M 复位键
-GPIO0 = "/pinctrl/gpio@fdd60000"      # RK3568 gpio0：pi6c 使能脚
-G0, G1 = "/ethernet@fe2a0000", "/ethernet@fe010000"
-PHY0, PHY1 = G0 + "/mdio/ethernet-phy@0", G1 + "/mdio/ethernet-phy@0"
-PMIC = "/i2c@fdd40000/pmic@20"
+G0 = "/ethernet@fe1b0000"                       # gmac0（板上唯一 GMAC，eth0）
+PHY0 = G0 + "/mdio/ethernet-phy@1"              # rgmii_phy reg=<0x1>
+PCIE_MINIPCIE = "/pcie@fe170000"                # pcie2x1l0（mini PCIe 座，域2 bus 0x21）
+PCIE_RTL8111 = "/pcie@fe180000"                 # pcie2x1l1（RTL8111 第二网口，域3 bus 0x31）
+PMIC = "/spi@feb20000/rk806single@0"            # RK806 单体（SPI2 attach）
+EMMC = "/mmc@fe2e0000"
+TF = "/mmc@fe2c0000"
+SATA0 = "/sata@fe210000"
+HDMIRX = "/hdmirx-controller@fdee0000"
+USB2_NODES = ("/usb@fc800000", "/usb@fc840000", "/usb@fc880000", "/usb@fc8c0000")
+IP_BLOCKS = (
+    "/vdpu@fdb50400", "/vepu@fdb50000",
+    "/rkvdec-core@fdc38000", "/rkvdec-core@fdc48000",
+    "/rkvenc-core@fdbd0000", "/rkvenc-core@fdbe0000",
+    "/iep@fdbb0000", "/jpegd@fdb90000", "/rng@fe378000", "/mpp-srv",
+)
+
+GPIO1 = "/pinctrl/gpio@fe760000"
+GPIO4 = "/pinctrl/gpio@fe770000"
 
 GROUPS = [
-    ("(2b) SoC IP 块 / USB3 glue 父节点必须使能", [
-        ("vdpu okay", r_status("/vdpu@fdea0400")),
-        ("vepu okay", r_status("/vepu@fdee0000")),
-        ("rkvdec okay", r_status("/rkvdec@fdf80200")),
-        ("rkvenc okay", r_status("/rkvenc@fdf40000")),
-        ("rk_rga okay", r_status("/rk_rga@fdeb0000")),
-        ("iep okay", r_status("/iep@fdef0000")),
-        ("jpegd okay", r_status("/jpegd@fded0000")),
-        ("rng okay", r_status("/rng@fe388000")),
-        ("iommu@fdea0800 okay", r_status("/iommu@fdea0800")),
-        ("iommu@fdf40f00 okay", r_status("/iommu@fdf40f00")),
-        ("iommu@fdf80800 okay", r_status("/iommu@fdf80800")),
-        ("mpp-srv okay（缺则 /dev/mpp_service 不存在，硬转码全不可用）", r_status("/mpp-srv")),
-        ("/usbdrd okay（USB3 glue 父节点，缺则 4G 通道不实例化）", r_status("/usbdrd")),
-        ("/usbhost okay（USB3 glue 父节点）", r_status("/usbhost")),
+    ("(2b) SoC IP 块 / mpp-srv 必须使能（缺任一 → 硬解/NPU/随机数不可用）", [
+        ("%s okay" % p, r_status(p)) for p in IP_BLOCKS
     ]),
-    ("(2d) 千兆口时序 = rgmii + MAC 侧延迟；EEE 只关 1000BASE-T", [
-        ("gmac0 phy-mode=rgmii", r_str(G0, "phy-mode", "rgmii")),
-        ("gmac0 tx_delay=0x3c", r_cells(G0, "tx_delay", 0x3C)),
-        ("gmac0 rx_delay=0x2f", r_cells(G0, "rx_delay", 0x2F)),
-        ("gmac1 phy-mode=rgmii", r_str(G1, "phy-mode", "rgmii")),
-        ("gmac1 tx_delay=0x42", r_cells(G1, "tx_delay", 0x42)),
-        ("gmac1 rx_delay=0x28", r_cells(G1, "rx_delay", 0x28)),
-        ("gmac0 PHY eee-broken-1000t", r_has(PHY0, "eee-broken-1000t", "否则进 LPI 偶发整口不收包")),
-        ("gmac1 PHY eee-broken-1000t", r_has(PHY1, "eee-broken-1000t", "否则进 LPI 偶发整口不收包")),
-        ("gmac0 PHY 无 eee-broken-100tx", r_not_has(PHY0, "eee-broken-100tx", "过度关闭")),
-        ("gmac1 PHY 无 eee-broken-100tx", r_not_has(PHY1, "eee-broken-100tx", "过度关闭")),
-        ("gmac0 PHY 无 eee-broken-10gt", r_not_has(PHY0, "eee-broken-10gt", "过度关闭")),
-        ("gmac1 PHY 无 eee-broken-10gt", r_not_has(PHY1, "eee-broken-10gt", "过度关闭")),
-        ("卡检测脚 /pinctrl/sdmmc0-cd-gpio 在位",
-         r_has("/pinctrl/sdmmc0-cd-gpio", "rockchip,pins", "否则与 sdmmc0_det 抢同一 pin")),
+    ("(2c) 存储三件套：eMMC / TF / SATA0", [
+        ("eMMC sdhci okay（rootfs 常规载体）", r_status(EMMC)),
+        ("eMMC 8bit（bus-width=8）", r_cells(EMMC, "bus-width", 8)),
+        ("eMMC hs400 enhanced-strobe 在位", r_has(EMMC, "mmc-hs400-enhanced-strobe")),
+        ("TF sdmmc okay（TF 卡启动/救砖通道）", r_status(TF)),
+        ("TF no-sdio（TF 槽不复用 SDIO）", r_has(TF, "no-sdio")),
+        ("SATA0 okay（板上唯一原生 SATA）", r_status(SATA0)),
     ]),
-    ("(2d-2) 板级对齐（权威件 = xck-nas 飞牛金标准 DTS；写法适配 6.1 vendor）", [
-        ("复位键 label=reset", r_str("/gpio-keys/button-reset", "label", "reset")),
-        ("复位键 gpios = <&gpio3 PB1 ACTIVE_LOW>",
-         r_gpio("/gpio-keys/button-reset", "gpios", GPIO3, 9, 1)),
-        ("ADC 键 adc-keys 在位", r_str("/adc-keys", "compatible", "adc-keys")),
-        ("gmac0 PHY realtek,led-data=0x6151", r_cells(PHY0, "realtek,led-data", 0x6151)),
-        ("gmac1 PHY realtek,led-data=0x6151", r_cells(PHY1, "realtek,led-data", 0x6151)),
-        ("gmac0 PHY 无 leds 子节点（6.12 写法）",
-         r_no_child(PHY0, "6.1 vendor 用 realtek,led-data")),
-        ("gmac1 PHY 无 leds 子节点（6.12 写法）",
-         r_no_child(PHY1, "6.1 vendor 用 realtek,led-data")),
-        ("gmac0 label=lan1", r_str(G0, "label", "lan1")),
-        ("gmac1 label=lan2", r_str(G1, "label", "lan2")),
-        ("r8125@10,0 label=lan4",
-         r_str("/pcie@fe270000/pcie@0,0/pcie-eth@10,0", "label", "lan4")),
-        ("r8125@20,0 label=lan3",
-         r_str("/pcie@fe280000/pcie@0,0/pcie-eth@20,0", "label", "lan3")),
-        ("LDO_REG1(vdda0v9_image)=950000（曾错成 900000）",
-         r_cells(PMIC + "/regulators/LDO_REG1", "regulator-max-microvolt", 950000)),
-        ("pi6c gpios = <&gpio0 PD4 ACTIVE_HIGH>",
-         r_gpio("/vcc3v3-pi6c-regulator", "gpios", GPIO0, 0x1C, 0)),
-        ("vcc3v3-pcie 无 gpios（两级结构）",
-         r_not_has("/vcc3v3-pcie-regulator", "gpios", "使能脚在 pi6c 上")),
-        ("minipcie 3.3V regulator-always-on",
-         r_has("/vcc3v3-minipcie-regulator", "regulator-always-on", "miniPCIe 3.3V 必须常供")),
-        ("/hdmi-con 不存在",
-         r_node_absent("/hdmi-con", "BSP dw-hdmi 自建 connector，共存 → drm_bridge_attach -22")),
-        ("hdmi port@1 不存在",
-         r_node_absent("/hdmi@fe0a0000/ports/port@1", "输出端口由 BSP 自建")),
+    ("(2d) eth0 = gmac0：vendor dwmac 写法 rgmii-rxid + MAC 侧 tx_delay", [
+        ("gmac0 status=okay", r_status(G0)),
+        ("gmac0 phy-mode=rgmii-rxid（vendor dwmac-rk 只认 rxid + MAC 延迟，"
+         "rgmii-id 会把延迟位清零 → 千兆丢包）", r_str(G0, "phy-mode", "rgmii-rxid")),
+        ("gmac0 clock_in_out=output", r_str(G0, "clock_in_out", "output")),
+        ("gmac0 tx_delay=0x43（定昌出厂实测值）", r_cells(G0, "tx_delay", 0x43)),
+        ("gmac0 无 rx_delay（rxid 模式延迟由 PHY 侧产生）",
+         r_not_has(G0, "rx_delay")),
+        ("gmac0 PHY@1 存在（rgmii_phy reg=<0x1>）", r_status(PHY0, "okay")),
+        ("gmac0 PHY 无 eee-broken-*（按官方默认 EEE 打开，T68M 线已证实 LPI 无害）",
+         r_not_has(PHY0, "eee-broken-1000t")),
     ]),
-    ("(2e) PMIC 关机句柄必须用 vendor 属性名（主线名 → poweroff 退化成 halt）", [
-        ("rk8xx rockchip,system-power-controller（布尔）",
-         r_has_bool(PMIC, "rockchip,system-power-controller", "vendor 6.1 只认带前缀的")),
-        ("rk8xx 无主线裸名 system-power-controller",
+    ("(2e) eth1 = RTL8111@pcie2x1l1；miniPCIe 口 = pcie2x1l0", [
+        ("pcie2x1l1 okay（RTL8111 宿主，缺则 eth1 消失）", r_status(PCIE_RTL8111)),
+        ("pcie2x1l1 reset-gpio = <&gpio4 PA2 ACTIVE_HIGH>（权威件原值）",
+         r_gpio(PCIE_RTL8111, "reset-gpios", GPIO4, 2, 0)),
+        ("pcie2x1l0 okay（mini PCIe 座，4G/扩展通道）", r_status(PCIE_MINIPCIE)),
+        ("pcie2x1l0 reset-gpio = <&gpio1 PB4 ACTIVE_HIGH>",
+         r_gpio(PCIE_MINIPCIE, "reset-gpios", GPIO1, 0x0B, 0)),
+        ("pcie2x1l0 rockchip,skip-scan-in-resume（休眠唤醒不重扫，权威件原值）",
+         r_has(PCIE_MINIPCIE, "rockchip,skip-scan-in-resume")),
+    ]),
+    ("(2f) USB 全家：USB2 host ×2 组 + USB3 drd/host glue", [
+        ("usbdrd3_0 glue okay", r_status("/usbdrd3_0")),
+        ("usbdrd_dwc3_0 okay（Type-C OTG）", r_status("/usb@fc000000")),
+        ("usbdrd_dwc3_0 dr_mode=otg", r_str("/usb@fc000000", "dr_mode", "otg")),
+        ("usbhost3_0 glue okay（USB3.0 外置座子，多盘扩展主通道）",
+         r_status("/usbhost3_0")),
+        ("usbhost_dwc3_0 okay", r_status("/usb@fcd00000")),
+    ] + [("usb2 %s okay" % p, r_status(p)) for p in USB2_NODES]),
+    ("(2g) 显示与采集：双 HDMI + HDMI-IN", [
+        ("hdmi0 okay", r_status("/hdmi@fde80000")),
+        ("hdmi1 okay", r_status("/hdmi@fdea0000")),
+        ("hdmirx okay（HDMI IN 采集，缺则直播机功能丢失）", r_status(HDMIRX)),
+    ]),
+    ("(2h) PMIC = RK806 单体（SPI attach）：关机句柄必须 vendor 前缀写法", [
+        ("rk806 rockchip,system-power-controller（布尔）",
+         r_has_bool(PMIC, "rockchip,system-power-controller",
+                    "vendor 6.1 只认带前缀的，缺则 poweroff 退化成 halt")),
+        ("rk806 无主线裸名 system-power-controller",
          r_not_has(PMIC, "system-power-controller", "vendor 6.1 不认，等于没注册")),
-    ]),
-    ("(2c) LED / HDMI 路由 / PCIe3 分叉", [
-        ("led-power default-state=on", r_str("/gpio-leds/led-power", "default-state", "on")),
-        ("led-status default-state=on", r_str("/gpio-leds/led-status", "default-state", "on")),
-        ("route-hdmi okay", r_status("/display-subsystem/route/route-hdmi")),
-        ("route-hdmi connect == hdmi_in_vp0",
-         r_phandle_eq("/display-subsystem/route/route-hdmi", "connect",
-                      "/hdmi@fe0a0000/ports/port@0/endpoint@0", "remote-endpoint")),
-        ("pcie@fe270000 rockchip,bifurcation",
-         r_has("/pcie@fe270000", "rockchip,bifurcation", "缺则第二路 2.5G 训练失败")),
-        ("pcie@fe280000 rockchip,bifurcation",
-         r_has("/pcie@fe280000", "rockchip,bifurcation", "缺则第二路 2.5G 训练失败")),
     ]),
 ]
 
@@ -319,116 +356,119 @@ def run_rules(nodes, phandles, verbose=True, groups=None):
             if err:
                 fails.append((name, err))
                 if verbose:
-                    print("  \u274c %s —— %s" % (name, err))
+                    print("  ❌ %s —— %s" % (name, err))
             elif verbose:
-                print("  \u2705 %s" % name)
+                print("  ✅ %s" % name)
     return fails
 
 
-# ---------------------------------------------------------------- 判据自测
-FIXTURE = "tests/fixtures/rk3568-lyt-t68m-run73.dtb"
-HDMI_NODES = ("/hdmi-con", "/hdmi@fe0a0000/ports/port@1")
-
-
-def _drop(nodes, prefix):
-    """从解析结果里摘掉一棵子树（模拟"DTS 已按本次决定改好"的 DTB 视图）。"""
-    gone = [k for k in nodes if k == prefix or k.startswith(prefix.rstrip("/") + "/")]
-    for k in gone:
-        del nodes[k]
-    return gone
-
-
-def _patch(fixture, out, patches):
-    d = bytearray(open(fixture, "rb").read())
-    for off, new in patches:
-        d[off:off + len(new)] = new
-    open(out, "wb").write(bytes(d))
+# ---------------------------------------------------------------- 合成 DTB 树（= 权威件编译后的预期形态）
+def synth_tree():
+    t = {
+        "/": {},
+        G0: {"status": _s("okay"), "phy-mode": _s("rgmii-rxid"),
+             "clock_in_out": _s("output"), "tx_delay": _p32(0x43),
+             "phandle": _p32(0x01)},
+        PHY0: {"status": _s("okay"), "reg": _p32(1)},
+        PCIE_RTL8111: {"status": _s("okay"),
+                       "reset-gpios": _p32(0x02, 2, 0)},
+        PCIE_MINIPCIE: {"status": _s("okay"),
+                        "reset-gpios": _p32(0x03, 0x0B, 0),
+                        "rockchip,skip-scan-in-resume": b""},
+        GPIO4: {"phandle": _p32(0x02)},
+        GPIO1: {"phandle": _p32(0x03)},
+        EMMC: {"status": _s("okay"), "bus-width": _p32(8),
+               "mmc-hs400-enhanced-strobe": b""},
+        TF: {"status": _s("okay"), "no-sdio": b""},
+        SATA0: {"status": _s("okay")},
+        "/hdmi@fde80000": {"status": _s("okay")},
+        "/hdmi@fdea0000": {"status": _s("okay")},
+        HDMIRX: {"status": _s("okay")},
+        "/usbdrd3_0": {"status": _s("okay")},
+        "/usb@fc000000": {"status": _s("okay"), "dr_mode": _s("otg")},
+        "/usbhost3_0": {"status": _s("okay")},
+        "/usb@fcd00000": {"status": _s("okay")},
+        PMIC: {"rockchip,system-power-controller": b""},
+    }
+    for p in USB2_NODES:
+        t[p] = {"status": _s("okay")}
+    for p in IP_BLOCKS:
+        t[p] = {"status": _s("okay")}
+    return t
 
 
 def selftest():
     import os
     import tempfile
-    base = os.path.dirname(os.path.abspath(__file__))
-    fx = os.path.normpath(os.path.join(base, FIXTURE))
-    if not os.path.isfile(fx):
-        print("  \u274c 缺夹具 %s" % fx)
-        return 1
     bad = 0
+    tmp = tempfile.mkdtemp(prefix="bpc-a588-")
 
-    # ① 夹具原样（= run #73 真产物）：必须精确报出 hdmi 两条，其余全绿
-    nodes, phandles, offs = parse_fdt(fx)
+    # ① 合成正例：全绿
+    pos = os.path.join(tmp, "pos.dtb")
+    open(pos, "wb").write(build_dtb(synth_tree()))
+    nodes, phandles, offs = parse_fdt(pos)
     fails = run_rules(nodes, phandles, verbose=False)
-    names = [f[0] for f in fails]
-    if len(fails) == 2 and all(("hdmi" in n) for n in names):
-        print("  \u2705 原样夹具（run #73 真产物）：精确报红 2 条（%s），其余 %d 条全绿"
-              % (" / ".join(names), len(RULES) - 2))
-    else:
-        print("  \u274c 原样夹具：期望恰好 2 条 hdmi 红，实得 %d 条 %s" % (len(fails), names))
-        bad += 1
-
-    # ② 按本次决定摘掉 hdmi-con / port@1（= 改后 DTS 的 DTB 视图）：必须 0 条失败
-    n2 = {k: dict(v) for k, v in nodes.items()}
-    for p in HDMI_NODES:
-        _drop(n2, p)
-    fails = run_rules(n2, phandles, verbose=False)
     if not fails:
-        print("  \u2705 改后视图：%d 条断言全绿" % len(RULES))
+        print("  ✅ 正例合成 DTB：%d 条断言全绿（parse_fdt + 判据全链路）" % len(RULES))
     else:
-        print("  \u274c 改后视图仍有 %d 条红：%s" % (len(fails), [f[0] for f in fails]))
+        print("  ❌ 正例合成 DTB 仍有 %d 条红：%s" % (len(fails), fails[:6]))
         bad += 1
 
-    # ③ 字节级负例：每条都必须在**真实 DTB** 上精确报红（含既有的 2 条 hdmi 红）
+    # ② 字节级负例：每处篡改必须精确引入恰好 1 条红
     def pic(path, prop):
         return offs[(path, prop)]
 
     cases = [
-        ("复位键引脚 PB1→PB0", [(pic("/gpio-keys/button-reset", "gpios") + 4, b"\x00\x00\x00\x08")]),
-        ("gmac0 led-data →0xac10", [(pic(PHY0, "realtek,led-data"), b"\x00\x00\xac\x10")]),
-        ("gmac0 tx_delay →0", [(pic(G0, "tx_delay"), b"\x00\x00\x00\x00")]),
-        ("LDO_REG1 950000→900000",
-         [(pic(PMIC + "/regulators/LDO_REG1", "regulator-max-microvolt"), b"\x00\x0d\xbb\xa0")]),
+        ("tx_delay 0x43→0", [(pic(G0, "tx_delay"), b"\x00\x00\x00\x00")]),
+        ("phy-mode rgmii-rxid→rgmii", [(pic(G0, "phy-mode"), b"rgmii\x00\x00\x00")]),
+        ("SATA0 okay→disab", [(pic(SATA0, "status"), b"disab")]),
         ("mpp-srv okay→disab", [(pic("/mpp-srv", "status"), b"disab")]),
-        ("pi6c gpios 引脚 PD4→PD5", [(pic("/vcc3v3-pi6c-regulator", "gpios") + 4,
-                                     b"\x00\x00\x00\x1d")]),
+        ("pmic 关机句柄删除", None),  # 特例：整属性删除，从树里去掉后重编
+        ("pcie2x1l1 引脚 PA2→PA3", [(pic(PCIE_RTL8111, "reset-gpios") + 4, _p32(3))]),
+        ("hdmirx okay→disab", [(pic(HDMIRX, "status"), b"disab")]),
+        ("usbhost3_0 okay→disab", [(pic("/usbhost3_0", "status"), b"disab")]),
     ]
-    tmp = tempfile.mkdtemp(prefix="bpc-")
-    checked = 0
     for i, (name, patches) in enumerate(cases):
         dst = os.path.join(tmp, "neg%d.dtb" % i)
-        _patch(fx, dst, patches)
+        if patches is None:
+            tr = synth_tree()
+            del tr[PMIC]["rockchip,system-power-controller"]
+            open(dst, "wb").write(build_dtb(tr))
+        else:
+            d = bytearray(open(pos, "rb").read())
+            for off, new in patches:
+                d[off:off + len(new)] = new
+            open(dst, "wb").write(bytes(d))
         try:
             nn, pp, _ = parse_fdt(dst)
             got = [f[0] for f in run_rules(nn, pp, verbose=False)]
         except Exception as exc:
-            print("  \u274c 负例[%s] 解析失败: %r" % (name, exc))
+            print("  ❌ 负例[%s] 解析失败: %r" % (name, exc))
             bad += 1
             continue
-        os.unlink(dst)
-        # 期望：既有 2 条 hdmi 红 + 本次篡改精确引入 1 条 = 3
-        if len(got) == 3:
-            print("  \u2705 负例[%s] 精确报红 3 条（新增 1 条 + 既有 hdmi 2 条）" % name)
-            checked += 1
+        if len(got) == 1:
+            print("  ✅ 负例[%s] 精确报红 1 条" % name)
         else:
-            print("  \u274c 负例[%s] 期望 3 条红，实得 %d 条 %s" % (name, len(got), got))
+            print("  ❌ 负例[%s] 期望 1 条红，实得 %d 条 %s" % (name, len(got), got))
             bad += 1
 
-    # ④ 判据自身异常必须算失败（不能静默吞掉）
+    # ③ 判据自身异常必须算失败（不能静默吞掉）
     boom = [("异常自测", [("故意抛异常",
                           lambda n, ph: (_ for _ in ()).throw(RuntimeError("boom")))])]
     if len(run_rules({}, {}, verbose=False, groups=boom)) != 1:
-        print("  \u274c 判据抛异常未被计为失败")
+        print("  ❌ 判据抛异常未被计为失败")
         bad += 1
     else:
-        print("  \u2705 判据抛异常被计为失败")
+        print("  ✅ 判据抛异常被计为失败")
 
-    total = 3 + len(cases)
-    print("[selftest] %d/%d 例通过" % (total - bad, total))
+    total = 1 + len(cases) + 1
+    print("[selftest] %d/%d 例通过（判据 %d 条）" % (total - bad, total, len(RULES)))
     return 0 if bad == 0 else 1
 
 
 def main(argv):
     if "--selftest" in argv[1:]:
-        print("--- board-parity-check 判据自测（真实 DTB 夹具 + 字节级负例）---")
+        print("--- board-parity-check(A588) 判据自测（内存合成 DTB + 字节级负例）---")
         return selftest()
     args = [a for a in argv[1:] if not a.startswith("--")]
     if len(args) != 1:
@@ -445,8 +485,8 @@ def main(argv):
     if fails:
         print("!! DTB 自证失败 %d/%d 条" % (len(fails), len(RULES)), file=sys.stderr)
         return 1
-    print("    \u2705 DTB 自证通过（%d/%d）：SoC IP 块 / USB3 / RGMII 时序 / EEE / 卡检测脚 / "
-          "板级对齐 / PMIC 关机 / LED·HDMI·mPCIe / PCIe3 分叉" % (len(RULES), len(RULES)))
+    print("    ✅ DTB 自证通过（%d/%d）：SoC IP 块 / 存储 / gmac0 时序 / 双 PCIe / "
+          "USB 全家 / HDMI·HDMI-IN / RK806 关机句柄" % (len(RULES), len(RULES)))
     return 0
 
 

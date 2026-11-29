@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# ══════════════════════════════════════════════════════════════════════════
+# DC_A588 板级扩展：装入 roceos 网页后台（iNextOS 网页管理界面）
+#
+# 移植自 T68M 线 extensions/t68m-roceos.sh（已实机验证），改动仅三处：
+#   ① 函数名/提示换 a588 前缀；② WiFi 固件段保留（载荷内的 aic8800 目录无害，
+#      本板 WiFi 为 AP6275P，固件由 armbian-firmware 提供，见 README TODO）；
+#   ③ 其余逻辑（服务启用手法、更新防护、ttyFIQ0 收尾）逐行同源。
+#
+# 为什么用扩展 + post_post_debootstrap_tweaks 这个早期钩子：
+#   官方 istorenext 扩展就是在这一阶段启用服务的。T68M 线实测在
+#   customize-image.sh 阶段用 `ln -sf` 建的 multi-user.target.wants 链接，
+#   钩子内自检通过、但最终镜像里链接消失（被后续流程清掉）。
+#   改用官方同款阶段后链接可留存。
+#
+# 装的东西（与官方 EasePi 镜像逐项一致）：
+#   /opt/roceos、/opt/roceos-ai、roceos{,-ai,-vision}.service（并启用）、
+#   nginx 站点+证书（移除 default 站点）、Flask 栈
+# ══════════════════════════════════════════════════════════════════════════
+
+# 载荷 sha256（必须与 official-roceos.txt 的 payload_sha256 同值，CI 有断言）
+ROCEOS_PAYLOAD_SHA256="54eec08d0404e88a2a226bc123d406a0c1c493dbd2a31cc3fdba769ff5b57f5a"
+
+function post_post_debootstrap_tweaks__a588_roceos() {
+	display_alert "Installing roceos web UI (DC_A588)" "$EXTENSION" "info"
+
+	local payload="${USERPATCHES_PATH}/overlay/roceos-payload.tar.gz"
+	[[ -f "$payload" ]] || exit_with_error "roceos payload not found: ${payload}"
+	# 指纹固定断言：不留"以为改了其实没改"的余地
+	echo "${ROCEOS_PAYLOAD_SHA256}  ${payload}" | sha256sum -c - || exit_with_error "roceos payload sha256 mismatch"
+
+	local stage
+	stage="$(mktemp -d)"
+	tar xzf "$payload" -C "$stage"
+	for f in opt/roceos/roceos opt/roceos/www/index.html opt/roceos-ai/server.py \
+		etc/systemd/system/roceos.service etc/nginx/sites-available/roceos.conf \
+		etc/nginx/ssl/roceos.key; do
+		[[ -e "${stage}/${f}" ]] || exit_with_error "payload missing ${f}"
+	done
+
+	# ── 应用本体 ────────────────────────────────────────────────
+	mkdir -p "${SDCARD}/opt" "${SDCARD}/storage"
+	rm -rf "${SDCARD}/opt/roceos" "${SDCARD}/opt/roceos-ai"
+	cp -a "${stage}/opt/roceos" "${stage}/opt/roceos-ai" "${SDCARD}/opt/"
+	mkdir -p "${SDCARD}/opt/roceos/data" "${SDCARD}/opt/roceos/logs"
+	chmod +x "${SDCARD}/opt/roceos/roceos" "${SDCARD}/opt/roceos/roceos-vision" 2>/dev/null || true
+	for b in "${SDCARD}"/opt/roceos/bin/*; do [[ -e "$b" ]] && chmod +x "$b"; done
+	chown -R root:root "${SDCARD}/opt/roceos" "${SDCARD}/opt/roceos-ai" "${SDCARD}/storage"
+
+	# ── systemd 服务 ───────────────────────────────────────────
+	for s in roceos.service roceos-ai.service roceos-vision.service; do
+		cp -a "${stage}/etc/systemd/system/${s}" "${SDCARD}/etc/systemd/system/"
+		if ! grep -q '^\[Install\]' "${SDCARD}/etc/systemd/system/${s}"; then
+			printf '\n[Install]\nWantedBy=multi-user.target\n' >> "${SDCARD}/etc/systemd/system/${s}"
+		fi
+	done
+
+	# ── nginx 站点与证书（default 站点必须移除：它与 roceos.conf 抢 default_server）──
+	mkdir -p "${SDCARD}/etc/nginx/ssl" "${SDCARD}/etc/nginx/sites-available" "${SDCARD}/etc/nginx/sites-enabled"
+	cp -a "${stage}/etc/nginx/ssl/roceos.crt" "${stage}/etc/nginx/ssl/roceos.key" "${SDCARD}/etc/nginx/ssl/"
+	cp -a "${stage}/etc/nginx/sites-available/roceos.conf" "${SDCARD}/etc/nginx/sites-available/"
+	ln -sf /etc/nginx/sites-available/roceos.conf "${SDCARD}/etc/nginx/sites-enabled/roceos.conf"
+	rm -f "${SDCARD}/etc/nginx/sites-enabled/default"
+
+	# ── 载荷内置固件目录（如有）──────────────────────────────────
+	# 本板 WiFi = AP6275P（brcmfmac，固件由 armbian-firmware 提供），不依赖载荷；
+	# 载荷里的 aic8800 固件目录照拷不删 —— 与 T68M 同源、无副作用。
+	if [[ -d "${stage}/lib/firmware/aic8800" ]]; then
+		mkdir -p "${SDCARD}/lib/firmware"
+		cp -a "${stage}/lib/firmware/aic8800" "${SDCARD}/lib/firmware/"
+	fi
+
+	# ── Flask 栈（roceos-ai 用）：apt 优先，失败回退载荷内文件 ────
+	chroot_sdcard apt-get install -y -qq python3-flask python3-werkzeug python3-jinja2 \
+		python3-itsdangerous python3-markupsafe python3-blinker || true
+	# 注意：框架的 chroot_sdcard 以 "$*" 拼串后交给 bash -c，引号会被吃掉，
+	# 因此必须把「整条命令」作为一个参数传入（否则 python 只收到 -c import → SyntaxError）。
+	local flask_test="python3 -c 'import flask, werkzeug, jinja2, itsdangerous, markupsafe, blinker'"
+	local flask_out
+	if ! flask_out=$(chroot_sdcard "$flask_test" 2>&1); then
+		display_alert "Flask stack not importable (apt had no DNS): ${flask_out##*$'\n'}" "$EXTENSION" "warn"
+		mkdir -p "${SDCARD}/usr/lib/python3/dist-packages"
+		cp -a "${stage}/usr/lib/python3/dist-packages/." "${SDCARD}/usr/lib/python3/dist-packages/"
+		flask_out=$(chroot_sdcard "$flask_test" 2>&1) || \
+			exit_with_error "Flask stack still not importable after payload fallback: ${flask_out##*$'\n'}"
+		display_alert "Flask stack OK after payload fallback" "$EXTENSION" "info"
+	fi
+
+	rm -rf "$stage"
+
+	# ── 网卡：全部走设备树（官方写法），扩展不装任何网卡运行时补丁件 ──
+	# eth0 = gmac0（rgmii-rxid + tx_delay=0x43，定昌出厂实测值，全在 DTS 里）；
+	# eth1 = RTL8111（PCIe 2x1l1，驱动 r8169 内建）。与 iNextOS 官方板级
+	#（easepi-r1/r2/h88k）一致：**没有任何网卡运行时服务**。
+
+	# ── 启用服务 ──────────────────────────────────────────────────────
+	# 不用 chroot_sdcard systemctl enable：T68M 线实测在构建容器里
+	# 它不会在镜像内生成 multi-user.target.wants 链接——自证因此失败。直接建链接可靠。
+	mkdir -p "${SDCARD}/etc/systemd/system/multi-user.target.wants"
+	for s in roceos.service roceos-ai.service roceos-vision.service; do
+		ln -sf "/etc/systemd/system/${s}" "${SDCARD}/etc/systemd/system/multi-user.target.wants/${s}"
+	done
+
+	# ── 防"更新流程删固件"：apt 禁止清单 + 同名空壳包 ──────────────
+	# T68M 线实机定位（2026-10）：roceos 的"系统更新/安装依赖"会去装发行版固件包，
+	# 而 armbian-firmware 的 control 里 Provides 且 Conflicts 了其中一部分 ——
+	# apt 为满足冲突会把 armbian-firmware 整个卸载，连带删掉它管理的固件文件。
+	mkdir -p "${SDCARD}/etc/apt/preferences.d" "${SDCARD}/tmp"
+	cat >"${SDCARD}/etc/apt/preferences.d/10-inextos-firmware-conflict" <<-'EOF'
+	# 与 armbian-firmware 互斥（armbian-firmware 已 Provides 其全部内容）。
+	# 若被安装，apt 会为满足冲突而卸载 armbian-firmware，连带删除网卡/WiFi 固件。
+	Package: linux-firmware firmware-brcm80211 firmware-ralink firmware-samsung firmware-realtek armbian-firmware-full
+	Pin: version *
+	Pin-Priority: -1
+	EOF
+
+	local name ver sdir
+	for name in firmware-atheros firmware-ath9k-htc firmware-carl9170 firmware-iwlwifi \
+		firmware-libertas firmware-mediatek firmware-misc-nonfree firmware-sof-signed \
+		firmware-ti-connectivity; do
+		case "$name" in
+			firmware-ath9k-htc) ver="1.4.0-110-ge888634+dfsg1-0.1" ;;
+			firmware-carl9170)  ver="1.9.9-450-gad1c721+dfsg-0.1" ;;
+			firmware-sof-signed) ver="2025.01-1" ;;
+			*)                   ver="20250410-2" ;;
+		esac
+		sdir="$(mktemp -d)/${name}"
+		mkdir -p "${sdir}/DEBIAN"
+		cat >"${sdir}/DEBIAN/control" <<-EOF
+		Package: ${name}
+		Version: ${ver}+inextos1
+		Architecture: all
+		Section: kernel
+		Priority: optional
+		Maintainer: iNextOS DC_A588 <root@localhost>
+		Description: Compatibility stub for ${name}
+		 Firmware content is provided by armbian-firmware. This stub only
+		 satisfies dependency checks from the vendor update flow so that
+		 installing it cannot remove armbian-firmware or its firmware files.
+		EOF
+		dpkg-deb -b "${sdir}" "${SDCARD}/tmp/stub-${name}.deb" >/dev/null
+		chroot_sdcard dpkg -i "/tmp/stub-${name}.deb" >/dev/null 2>&1 || \
+			display_alert "firmware stub ${name} install failed (non-fatal)" "$EXTENSION" "warn"
+		rm -rf "$(dirname "$sdir")"
+	done
+	rm -f "${SDCARD}"/tmp/stub-*.deb
+
+	# ── 消掉 ttyFIQ0 报错 ──────────────────────────────────────
+	# 框架启用了 serial-getty@ttyFIQ0；本板串口控制台走 uart2（fiq debugger 直连），
+	# systemd 的 getty 反复拉起只会刷 "Timed out waiting for device dev-ttyFIQ0.device"。
+	# 建 mask 链接（等价 systemctl mask，不依赖 chroot 里跑 systemd）——不影响 fiq debugger 本体。
+	ln -sf /dev/null "${SDCARD}/etc/systemd/system/serial-getty@ttyFIQ0.service"
+
+	# ── 阶段内自证 ────────────────────────────────────────────
+	local fail=0
+	for f in opt/roceos/roceos opt/roceos/www/index.html \
+		opt/roceos-ai/server.py opt/roceos-ai/librkllmrt.so \
+		etc/systemd/system/roceos.service \
+		etc/nginx/sites-available/roceos.conf etc/nginx/ssl/roceos.crt etc/nginx/ssl/roceos.key; do
+		[[ -e "${SDCARD}/${f}" ]] || { display_alert "missing ${f}" "$EXTENSION" "err"; fail=1; }
+	done
+	# 启用链接必须用 -L 判定：链接目标是【镜像内】绝对路径，宿主机上不存在，
+	# 用 -e 会跟随链接而误判为缺失。
+	for f in roceos.service roceos-ai.service roceos-vision.service; do
+		[[ -L "${SDCARD}/etc/systemd/system/multi-user.target.wants/${f}" ]] || \
+			{ display_alert "missing wants link ${f}" "$EXTENSION" "err"; fail=1; }
+	done
+	for f in etc/apt/preferences.d/10-inextos-firmware-conflict; do
+		[[ -f "${SDCARD}/${f}" ]] || { display_alert "missing ${f}" "$EXTENSION" "err"; fail=1; }
+	done
+	grep -q '^Pin-Priority: -1' "${SDCARD}/etc/apt/preferences.d/10-inextos-firmware-conflict" || { display_alert "apt pin priority wrong" "$EXTENSION" "err"; fail=1; }
+	grep -q '^Package: firmware-atheros$' "${SDCARD}/var/lib/dpkg/status" || { display_alert "firmware stub firmware-atheros not installed" "$EXTENSION" "err"; fail=1; }
+	[[ -L "${SDCARD}/etc/systemd/system/serial-getty@ttyFIQ0.service" ]] || { display_alert "ttyFIQ0 getty not masked" "$EXTENSION" "err"; fail=1; }
+	[[ -L "${SDCARD}/etc/nginx/sites-enabled/roceos.conf" ]] || { display_alert "nginx site not enabled" "$EXTENSION" "err"; fail=1; }
+	[[ -e "${SDCARD}/etc/nginx/sites-enabled/default" ]] && { display_alert "default site still present" "$EXTENSION" "err"; fail=1; }
+	[[ $fail == 0 ]] || exit_with_error "a588 roceos customization self-check failed"
+
+	display_alert "roceos web UI installed and enabled (DC_A588)" "$EXTENSION" "info"
+	return 0
+}
+
+# ══════════════════════════════════════════════════════════════════════════
+# 晚钩子：框架在 post_post_debootstrap_tweaks 之后还会做"启用串口控制台"等收尾动作，
+# 会把 serial-getty@ttyFIQ0 重新启用。因此在 rootfs 仍挂载、框架收尾之后的
+# pre_umount_final_image 再施加一次屏蔽（T68M 线同款，已验证链接可留存到最终镜像）。
+# ══════════════════════════════════════════════════════════════════════════
+function pre_umount_final_image__a588_roceos() {
+	display_alert "Final-pass: masking ttyFIQ0 getty (DC_A588)" "$EXTENSION" "info"
+
+	# 只建立 mask，指向 /dev/null；框架建的 getty.target.wants 链接不动 ——
+	# mask 的存在即足以让该 getty 无法启动（systemd 对 masked 单元拒绝启动）。
+	mkdir -p "${SDCARD}/etc/systemd/system"
+	ln -sf /dev/null "${SDCARD}/etc/systemd/system/serial-getty@ttyFIQ0.service"
+
+	# 最终态断言：mask 必须是符号链接且指向 /dev/null
+	[[ -L "${SDCARD}/etc/systemd/system/serial-getty@ttyFIQ0.service" ]] || \
+		exit_with_error "ttyFIQ0 mask missing after final pass"
+	[[ "$(readlink "${SDCARD}/etc/systemd/system/serial-getty@ttyFIQ0.service")" == "/dev/null" ]] || \
+		exit_with_error "ttyFIQ0 mask does not point to /dev/null"
+	return 0
+}

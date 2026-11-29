@@ -1,5 +1,4 @@
-.codebuddy/
-build/
-*.img
-*.img.xz
+*.pyc
 __pycache__/
+roceos-payload.tar.gz
+.roceos-sync.env

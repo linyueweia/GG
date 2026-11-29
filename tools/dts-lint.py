@@ -30,14 +30,14 @@ ALLOWED_VALUE = re.compile(
     r'\s*'
     r'(?:'
     r'"(?:[^"\\]|\\.)*"'                # 字符串
-    r'|<[A-Za-z0-9_<>&,\s\-\.\[\]]*>'   # cells（含 &label、宏、数字）
+    r'|<[A-Za-z0-9_<>&,\s\-\.\[\]()\*\|]*>'   # cells（含 &label、宏、数字）
     r'|&[A-Za-z_][A-Za-z0-9_]*'         # 单独的 phandle
     r'|\[[0-9A-Fa-f\s]*\]'              # hex 字节
     r'|-?\d+'                           # 纯数字
     r'|\*'                              # 少数 binding 用 *
     r'|[A-Za-z_][A-Za-z0-9_]*'          # 裸宏（cpp 会展开成字符串/数字，如 LED_FUNCTION_LAN）
     r')'
-    r'(?:\s*,\s*(?:"(?:[^"\\]|\\.)*"|<[A-Za-z0-9_<>&,\s\-\.\[\]]*>|&[A-Za-z_][A-Za-z0-9_]*|\[[0-9A-Fa-f\s]*\]|-?\d+|[A-Za-z_][A-Za-z0-9_]*))*'
+    r'(?:\s*,\s*(?:"(?:[^"\\]|\\.)*"|<[A-Za-z0-9_<>&,\s\-\.\[\]()\*\|]*>|&[A-Za-z_][A-Za-z0-9_]*|\[[0-9A-Fa-f\s]*\]|-?\d+|[A-Za-z_][A-Za-z0-9_]*))*'
     r'\s*)$')
 
 # 属性赋值语句的开头：`name = ` / `#address-cells = ` / `label: name = `（label 前缀少见但允许）
@@ -152,8 +152,14 @@ def lint(path):
                 errs.append((ln, col, '多余的 }'))
                 brace = 0
         elif c == '<':
+            if i + 1 < n and text[i + 1] == '<':
+                i += 2          # `<<` 是移位运算符（cells 里的 C 表达式），不是 cells 开始
+                continue
             angle += 1
         elif c == '>':
+            if i + 1 < n and text[i + 1] == '>':
+                i += 2          # `>>` 移位运算符
+                continue
             angle -= 1
             if angle < 0:
                 ln, col = line(i)
