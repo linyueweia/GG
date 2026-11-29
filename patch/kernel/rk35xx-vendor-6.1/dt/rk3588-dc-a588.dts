@@ -991,12 +991,20 @@
 	status = "okay";
 };
 
-&leds {
-  work_led: work {
-   gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_LOW>;
-   linux,default-trigger = "timer";
-  };
- };
+/* work_led 故意不在此覆盖 —— 用 dtsi 里的出厂真值：GPIO3_B7 / ACTIVE_HIGH / heartbeat。
+ *
+ * 官方 BSP 存档（Archive-DC-A588 armbian-conf/dc-a588-bsp-dts）在此写的是
+ *   gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_LOW>;  linux,default-trigger = "timer";
+ * 这是 BSP 移植时的笔误：同一份 BSP 把 vcc5v0_host 整段注释掉了，而该节点的
+ * 使能脚正是 GPIO4_B0。出厂 DTB（docs-ref/extracted.dts:3225-3233）明确：
+ *   vcc5v0-host { gpio = <&gpio4 RK_PB0>; enable-active-high; regulator-always-on; }
+ * 即 GPIO4_B0 在硬件上接的是 USB host 5V 负载开关的 EN，不是 LED。
+ *
+ * 若照 BSP 写，后果是双重的：
+ *   1) gpio-leds 以 timer 每 0.5s 翻转 GPIO4_B0 ⇒ USB host 5V 反复通断（供电抖动）；
+ *   2) 板上真正的 SYS LED（GPIO3_B7，出厂 DTB 中 /leds/work 唯一引用）无人驱动、不亮。
+ * 出厂 DTB 中 GPIO3_B7 只出现在 /leds/work 一处，无其他功能复用，安全。
+ */
 
 &can0{
 	status = "okay";

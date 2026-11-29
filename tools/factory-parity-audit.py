@@ -4,7 +4,7 @@
 factory-parity-audit.py —— DC_A588 板级 DTB vs 原厂地面真相 全树语义审计
 
 为什么有这个工具：
-  board-parity-check.py 只断言"本仓改过/覆写过的项"（42→64 条判据）。
+  board-parity-check.py 只断言"本仓改过/覆写过的项"（42→68 条判据）。
   用户要求"全部最终完美检验原厂 DTS"——即把原厂 DTB（docs-ref/extracted.dts，
   板上实机 dump）整树重编回二进制，与本仓构建产物 DTB 做**逐节点、逐属性**
   的语义对齐，任何"原厂使能但本仓变了/丢了"的点必须当场报红。
@@ -55,7 +55,7 @@ WHITELIST = {
     "/test-power": "Android 电池测试占位（无电池形态）",
     # ── 权威件（Archive 实机跑通版）有意豁免，逐条依据 ──
     "/watchdog@feaf0000": "权威件不开硬件看门狗（NAS 避免误重启循环），实机验证",
-    "/vcc5v0-host": "GPIO4_B0 在权威件用作 work_led（timer 触发）；出厂该脚作 USB5V 使能——同脚冲突，权威件实机验证",
+    "/vcc5v0-host": "GPIO4_B0 出厂是 vcc5v0-host 的 USB 5V 使能脚；本仓按 BSP 注释了该节点（USB 由硬件默认供电，实机正常）。LED 已改回出厂真值 GPIO3_B7，该脚无任何消费者，不再冲突",
     "/vcc3v3-pcie": "GPIO2_C4 在权威件用作 vcc_mipidcphy0；出厂该脚作 miniPCIe 3v3——同脚冲突（板型改版），权威件实机验证",
     "/vcc3v3-pcie30": "出厂无 GPIO 的命名轨（未被引用）；本仓未启用，电源轨硬线常供（实机验证）",
     "/vcc-3v8-4g": "GPIO3_C4 低有效的 4G/USB3 轨；板型改版权威件未带，实机 USB 正常",
@@ -74,7 +74,7 @@ WHITELIST = {
     "/pinctrl/pwm11": "pwm11m0 组：本仓 pwm11 走 m3（遥控器），复用组不同",
     "/pinctrl/pwm3": "pwm3m1 组：宿主 pwm3 本仓 disabled（见 /pwm@fd8b0030）",
     "/pinctrl/uart2": "uart2m0 组：本仓 uart2 由框架 fiq/console 体系接管，组引用不同",
-    "/pinctrl/usb": "vcc5v0-host-en 组：宿主 vcc5v0-host 豁免（同脚冲突）",
+    "/pinctrl/usb": "vcc5v0-host-en 组：宿主 vcc5v0-host 已注释，本仓不含该 pinctrl（GPIO4_B0 现空闲）",
     "/pinctrl/vga": "vga-hpdin-l 组：TV 变体外设",
     "/i2c@feac0000/mpu_acc@68": "MPU6050 加速度计（TV 变体配置，NAS 形态无此器件）",
     "/i2c@feac0000/mpu_gyro@68": "MPU6050 陀螺仪（TV 变体配置，NAS 形态无此器件）",

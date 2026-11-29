@@ -250,6 +250,23 @@ def r_gpio(path, prop, bank, pin, flags):
     return rule
 
 
+def r_gpio_not(path, prop, bank, why=""):
+    """断言该 GPIO 属性【不】指向指定 bank（用于「这块脚是别的东西，绝不能拿来当 X」）。"""
+    def rule(n, ph):
+        v = n.get(path, {}).get(prop)
+        if v is None:
+            return "%s 缺属性 %s" % (path, prop)
+        c = cells(v)
+        if len(c) < 3:
+            return "%s %s 只有 %d 个 cell（应为 <phandle pin flags>）" % (path, prop, len(c))
+        target = ph.get(c[0])
+        if target == bank:
+            return "%s %s 指向 %s，%s" % (
+                path, prop, bank, why or "这是别的功能的专用脚，不能复用")
+        return None
+    return rule
+
+
 def r_has(path, prop, why=""):
     def rule(n, ph):
         if path not in n:
@@ -292,6 +309,7 @@ WLAN = "/wireless-wlan"                         # wlan-platdata（REG_ON/host_wa
 PWRSEQ = "/sdio-pwrseq"                         # WiFi 上电时序
 ALIASES = "/aliases"                            # mmc 序号锁定（出厂地面真相）
 GPIO0 = "/pinctrl/gpio@fd8a0000"                # RK_PC4=REG_ON、RK_PB2=host_wake
+LEDS = "/leds/work"                             # 板载 SYS LED（出厂唯一 /leds/work）
 USB2_NODES = ("/usb@fc800000", "/usb@fc840000", "/usb@fc880000", "/usb@fc8c0000")
 IP_BLOCKS = (
     "/vdpu@fdb50400", "/vepu@fdb50000",
@@ -301,6 +319,7 @@ IP_BLOCKS = (
 )
 
 GPIO1 = "/pinctrl/gpio@fec20000"
+GPIO3 = "/pinctrl/gpio@fec40000"
 GPIO4 = "/pinctrl/gpio@fec50000"
 
 GROUPS = [
@@ -405,6 +424,18 @@ GROUPS = [
         ("rk806 无主线裸名 system-power-controller（误加不会被 vendor 6.1 识别）",
          r_not_has(PMIC, "system-power-controller", "A588 出厂 DTB 无此属性")),
     ]),
+    ("(2i) 板载 SYS LED = GPIO3_B7（出厂 DTB /leds/work 真值；官方 BSP 存档把它"
+     "误写成 GPIO4_B0 —— 那个脚是 vcc5v0-host 的 USB 5V 使能，拿来当 LED 会"
+     "以 timer 翻转 USB 供电，且真 LED 不亮）", [
+        ("/leds 节点存在且 compatible=gpio-leds", r_has("/leds", "compatible")),
+        ("work_led 引脚 = <&gpio3 PB7 ACTIVE_HIGH>（出厂原值）",
+         r_gpio(LEDS, "gpios", GPIO3, 15, 0)),
+        ("work_led 绝不可指向 GPIO4_B0（该脚是 USB host 5V 使能 vcc5v0-host）",
+         r_gpio_not(LEDS, "gpios", GPIO4,
+                    "GPIO4_B0 出厂为 vcc5v0-host 使能脚，当 LED 用会让 USB 供电随 timer 通断")),
+        ("work_led 默认触发器 = heartbeat（出厂原值）",
+         r_str(LEDS, "linux,default-trigger", "heartbeat")),
+    ]),
 ]
 
 RULES = [(name, rule) for _, items in GROUPS for name, rule in items]
@@ -463,6 +494,11 @@ def synth_tree():
         "/usbhost3_0": {"status": _s("okay")},
         "/usbhost3_0/usb@fcd00000": {"status": _s("okay")},
         PMIC: {},
+        # 板载 SYS LED：出厂 /leds/work = GPIO3_B7 ACTIVE_HIGH + heartbeat
+        GPIO3: {"phandle": _p32(0x06)},
+        "/leds": {"compatible": _s("gpio-leds")},
+        LEDS: {"gpios": _p32(0x06, 15, 0),
+               "linux,default-trigger": _s("heartbeat")},
         # 板载 WiFi（AP6255）bring-up 全链路
         GPIO0: {"phandle": _p32(0x04)},
         WLAN: {"wifi_chip_type": _s("ap6255"),
@@ -521,10 +557,15 @@ def selftest():
          lambda t: t[PHY0].pop("eee-broken-1000t")),
         ("gmac0 PHY 复位时序 20000→2000us", [(pic(G0, "snps,reset-delays-us") + 4, _p32(2000))]),
         ("pcie2x1l1 bus-range 0x30→0x40（eth1 命名失配）", [(pic(PCIE_RTL8111, "bus-range"), _p32(0x40))]),
+        ("work_led 触发器 heartbeat→timer（BSP 写法，指示灯语义丢失）",
+         [(pic(LEDS, "linux,default-trigger"), b"timer\x00\x00\x00\x00\x00")]),
+        ("work_led 误指向 GPIO4_B0（BSP 笔误：USB host 5V 使能脚当 LED）", None,
+         lambda t: t[LEDS].__setitem__("gpios", _p32(0x02, 8, 1)), 2),
     ]
     for i, case in enumerate(cases):
         name, patches = case[0], case[1]
         mutator = case[2] if len(case) > 2 else None
+        expect = case[3] if len(case) > 3 else 1
         dst = os.path.join(tmp, "neg%d.dtb" % i)
         if mutator is not None:
             tr = synth_tree()
@@ -546,10 +587,10 @@ def selftest():
             print("  ❌ 负例[%s] 解析失败: %r" % (name, exc))
             bad += 1
             continue
-        if len(got) == 1:
-            print("  ✅ 负例[%s] 精确报红 1 条" % name)
+        if len(got) == expect:
+            print("  ✅ 负例[%s] 精确报红 %d 条" % (name, expect))
         else:
-            print("  ❌ 负例[%s] 期望 1 条红，实得 %d 条 %s" % (name, len(got), got))
+            print("  ❌ 负例[%s] 期望 %d 条红，实得 %d 条 %s" % (name, expect, len(got), got))
             bad += 1
 
     # ③ 判据自身异常必须算失败（不能静默吞掉）
