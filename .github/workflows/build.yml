@@ -3,14 +3,17 @@
 # T68M 线已实机验证；本文件只改 board/路径/判据，编排逻辑逐行同源）
 #
 # 一条 job 链（needs 串起来，结果互相可见）：
-#   upstream → roceos → dtb → build
+#   upstream → roceos → dtb → build（含固件 Release 发布）
 #   ① upstream：比对 jjm2473/armbian-easepi @ easepi-v26.02 的 HEAD 与 last-upstream-sha，
 #               变了就记录新指纹（GITHUB_TOKEN 推的提交不会触发新 run，不会递归）
 #   ② roceos  ：查官方 stable_arm/arm64 最新版 → 有新版本就重建本仓载荷、发本仓 release、
 #               改两处 pin 并推送。下游 build checkout 到**刚推的提交**。
+#               （注意：只在官方出新版时才发「roceos 载荷」release，不是每次构建都发）
 #   ③ dtb     ：只编板级 DTS 的快验。红了不开整机；
 #               判据与镜像自证同一口径（dts-lint + board-parity-check 42 条）
-#   ④ build   ：整机构建 + 产物上传 + 镜像自证
+#   ④ build   ：整机构建 + 产物上传 + 镜像自证 + **自动发布固件 GitHub Release**
+#               （tag 形如 dc-a588-<UTC日期>-r<run_number>，含 .img.xz + 双 sha256 + 发布说明；
+#                实机验证通过前一律打 prerelease 标）
 #
 # 定时触发只有这一条链：上游无变化且 roceos 无新版 ⇒ 前三步几分钟跑完就结束。
 # 手动触发用 inputs.task 只做其中一段。
@@ -680,3 +683,50 @@ jobs:
             build/output/debs/*.deb
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Publish GitHub Release（固件正式发布）
+        # 构建成功 ⇒ 把 .img.xz + 双 sha256 发成 GitHub Release（永久保留，不随 Artifacts 过期）。
+        # tag 规则：dc-a588-<UTC日期>-r<run_number>，同名 tag 重跑用 --clobber 覆盖资产。
+        # 实机验证通过前一律 --prerelease；通过后把这一行去掉即可转正。
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          IMGXZ=$(ls build/output/images/*.img.xz | head -n1)
+          [ -n "$IMGXZ" ] || { echo "!! 未找到 .img.xz 产物"; exit 1; }
+          ls -lh "$IMGXZ" "$IMGXZ.sha" "$IMGXZ.xz.sha"
+          IMGBASE=$(basename "$IMGXZ")
+          TAG="dc-a588-$(date -u +%Y%m%d)-r${GITHUB_RUN_NUMBER}"
+          ROCEOS_V=$(sed -n 's/^version:[[:space:]]*//p' a588/official-roceos.txt | head -1)
+          UP_SHA=$(head -c 12 a588/last-upstream-sha 2>/dev/null || echo unknown)
+          {
+            echo "## iNextOS for DingChang DC_A588（Rockchip RK3588）"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 镜像 | \`$IMGBASE\` |"
+            echo "| 构建框架 | jjm2473/armbian-easepi @ easepi-v26.02（上游指纹 \`${UP_SHA}\`） |"
+            echo "| roceos 载荷 | v${ROCEOS_V}（official-roceos.txt pin） |"
+            echo "| 自证 | DTB 42 条判据全绿 + 镜像引导/分区/网络栈/更新防护/roceos 全链自证通过 |"
+            echo "| 校验 | \`${IMGBASE}.sha\`（.img）/ \`${IMGBASE}.xz.sha\`（.img.xz） |"
+            echo ""
+            echo "### 刷机"
+            echo "1. 下载 \`${IMGBASE}\` 与 \`${IMGBASE}.xz.sha\`，本地 \`sha256sum -c\` 校验；"
+            echo "2. 解压后写入 TF 卡（≥32G）：\`xzcat ${IMGBASE} | sudo dd of=/dev/sdX bs=4M status=progress\`；"
+            echo "3. 插卡上电，浏览器访问 \`板子IP\` 进入 iNextOS。"
+            echo ""
+            echo "⚠️ **本版本未实机验证**（prerelease）：首次刷机请先用 TF 卡启动验证，"
+            echo "确认网口/SATA/USB 正常后再写入 eMMC。"
+          } > /tmp/rel_notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG 已存在 ⇒ 覆盖资产"
+            gh release upload "$TAG" "$IMGXZ" "$IMGXZ.sha" "$IMGXZ.xz.sha" --clobber
+          else
+            gh release create "$TAG" "$IMGXZ" "$IMGXZ.sha" "$IMGXZ.xz.sha" \
+              --title "iNextOS DC_A588 · $TAG" \
+              --notes-file /tmp/rel_notes.md \
+              --prerelease
+          fi
+          echo "✅ 已发布：https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
