@@ -327,7 +327,7 @@ EMMC = "/mmc@fe2e0000"
 TF = "/mmc@fe2c0000"
 SATA0 = "/sata@fe210000"
 HDMIRX = "/hdmirx-controller@fdee0000"
-SDIO = "/mmc@fe2d0000"                          # 板载 WiFi AP6255 的 SDIO 主控
+SDIO = "/mmc@fe2d0000"                          # 板载 WiFi 模组的 SDIO 主控
 WLAN = "/wireless-wlan"                         # wlan-platdata（REG_ON/host_wake）
 PWRSEQ = "/sdio-pwrseq"                         # WiFi 上电时序
 ALIASES = "/aliases"                            # mmc 序号锁定（出厂地面真相）
@@ -411,9 +411,9 @@ GROUPS = [
         ("pcie2x1l1 bus-range=0x30..0x3f（⇒ BDF 0003:31:00.0，与 udev 规则一致）",
          r_cells_all(PCIE_RTL8111, "bus-range", [0x30, 0x3f])),
     ]),
-    ("(2e+) 板载 WiFi = AP6255（BCM43455 SDIO）：出厂地面真相 wifi_chip_type="
-     "ap6275p（BSP 原串，android/Linux 两边一致）；出厂 DTB sdio=disabled（出厂固件"
-     "未拉起），本仓按 easepi-r2 同款 bring-up：&sdio 使能 + mmc-pwrseq 上电 + hym8563 32k LPO", [
+    ("(2e+) 板载 WiFi（BCM 系 SDIO 模组，型号待实机确认）：出厂 DTB 的 "
+     "wifi_chip_type=ap6275p（BSP 原串，android/Linux 两边一致）、sdio 主控=disabled "
+     "（出厂固件未拉起）；本仓按 easepi-r2 同款 bring-up：&sdio + mmc-pwrseq + hym8563 32k LPO", [
         ("wifi_chip_type=ap6275p（出厂 DTB 原值；brcmfmac 不读此字段，按 SDIO CIS 自动匹配固件，"
          "但字符串层必须与出厂一致，否则 vendor 私有驱动/产测脚本会误判芯片型号）",
          r_str(WLAN, "wifi_chip_type", "ap6275p")),
@@ -554,7 +554,7 @@ def synth_tree():
         LEDS: {"gpios": _p32(0x02, 8, 1),
                "linux,default-trigger": _s("timer")},
         # 出厂无 fan / 3v8-4g / 5v0-host / 3v3-pcie / 3v3-sd-s0 负载开关（反向断言组）
-        # 板载 WiFi（AP6255）bring-up 全链路
+        # 板载 WiFi（BCM 系 SDIO）bring-up 全链路
         GPIO0: {"phandle": _p32(0x04)},
         WLAN: {"wifi_chip_type": _s("ap6275p"),
                "WIFI,poweren_gpio": _p32(0x04, 20, 0),

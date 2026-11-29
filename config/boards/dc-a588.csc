@@ -8,14 +8,15 @@
 #   STO : eMMC 64G (sdhci@fe2e0000) + TF (sdmmc@fe2c0000) + SATA0 @fe210000（板上唯一原生 SATA）
 #   USB : USB2 host ×2 组 + USB3.0 外置座子 (usbhost_dwc3_0@fcd00000) + Type-C OTG (dwc3_0@fc000000)
 #   DISP: HDMI0+HDMI1 + DP0/DP1 + HDMI-IN (hdmirx@fdee0000，256MB CMA 预留)
-#   WLAN: 板载 AP6255（BCM43455，SDIO 接口 WiFi5）。出厂 DTB 的 sdio 主控 =disabled，
-#         本仓按 easepi-r2 同款 bring-up：&sdio + sdio_pwrseq（REG_ON=GPIO0_C4）+
-#         hym8563 32k LPO，固件由 armbian-firmware 提供（brcmfmac43455）
+#   WLAN: 板载 BCM 系 SDIO 模组（型号待实机确认：BSP 串 ap6275p，规格书标题写 WiFi6）。
+#         出厂 DTB 的 sdio 主控 =disabled，本仓按 easepi-r2 同款 bring-up：
+#         &sdio + sdio_pwrseq（REG_ON=GPIO0_C4）+ hym8563 32k LPO；
+#         固件按 brcmfmac43455 三件套断言（armbian-firmware 提供）
 #   PMIC: RK806 单体（SPI2 attach，rk806single@0）；RTC hym8563；音频 es8388；4G 座 = mini PCIe（USB 通道）
 #
 # ── 板级 DTS 的权威件与旁证 ──────────────────────────────────────────────
-# 权威件：AndroidOL/Archive-DC-A588 @ armbian-conf/dc-a588-bsp-dts（rk3588-dc-a588.dts/.dtsi，
-#         作者用它在 Armbian vendor 6.1.115 内核上实机跑通，含完整 GPU/VPU/NPU/MPP 节点）；
+# 权威件：定昌 BSP 交付的 rk3588-dc-a588.dts/.dtsi/.dtb（已固化在本仓 factory/，附 SHA256SUMS，
+#         板型 model="DCZTL DC A588"，源码重编与交付 dtb 属性差异 0）；
 # 旁证  ：同仓 dtb-on-board/extracted.dts（板上实际运行 DTB 反编译，节点路径/status 以它为准）。
 # 写法按 iNextOS 的 6.1 vendor BSP 内核适配（rk-6.1-rkr5.1），逐项差异见 README「板级 DTS 的对齐口径」。
 

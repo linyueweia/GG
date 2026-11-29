@@ -168,13 +168,15 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 
 | # | 事项 | 怎么核对 | 判据落点 |
 |---|---|---|---|
-| 1 | **WiFi（AP6255）实机验证**：DTS 已 bring-up（&sdio + sdio_pwrseq + ap6255），固件三件套镜像内断言已有 | 刷镜像后 `dmesg | grep -iE 'brcmfmac|wlan'`（应见 `brcmfmac mmc2:xxx: Firmware loaded`）；`nmcli dev` 出 wlan0 | (2e+) 判据 12 条 + 扩展自检固件断言 |
+| 1 | **WiFi 实机验证**：DTS 已 bring-up（`&sdio` + `sdio_pwrseq`），但芯片型号未定（BSP 字符串 `ap6275p` vs 规格书 WiFi6，见第三节） | 刷镜像后 `dmesg \| grep -iE 'brcmfmac\|wlan'`（应见 `brcmfmac mmc2:xxx: Firmware loaded`）；`nmcli dev` 出 wlan0；再 `cat /sys/bus/sdio/devices/*/device` 读 chip id 定型号 | (2e+) 判据 12 条 + 扩展自检固件断言 |
 | 2 | **eth1 的 BDF**：udev 用推导值 `0003:31:00.0` | 实机 `dmesg | grep r8169` / `lspci | grep -i rtl8111`，与 udev 规则比对 | `dc-a588.csc` 的 udev 段 |
 | 3 | **DDR blob 可用性**：默认 v1.18 是否训练通过 | 上电看串口（uart2，1500000n8）；无输出 ⇒ 走 T68M 路线换 blob | `build.yml` (0) 段指纹断言收紧 |
 | 4 | **4G 模块枚举**：mini PCIe 4G 走 USB，落点主机控制器未知 | 插 4G 后 `lsusb`，确认 usb4g 规则是否需要补 | udev 段（v1 未加 usb4g） |
 | 5 | **U-Boot defconfig**：generic 是否正常引导 | 首刷看串口 U-Boot banner；异常换 `rock-5b-rk3588_defconfig` | `dc-a588.csc` BOOTCONFIG |
 | 6 | **首次真实产物 DTB 夹具**：把 CI 产出的 DTB 存入 `tools/tests/fixtures/`，自测从"合成"升级为"真件+字节篡改" | dtb job 产物 | `board-parity-check.py` selftest |
 | 7 | **HDMI-IN 采集栈**：v1 只保证节点使能，rkisp/rkcif 采集链路未调 | v4l2-ctl 实测 | v2 里程碑 |
+| 8 | **SYS LED**：`work_led` = GPIO4_B0 / ACTIVE_LOW / timer | 上电后板上 SYS 灯应以 ≈1Hz 闪烁；`cat /sys/class/leds/work/trigger` 应为 `[timer]`；`ls /sys/class/leds/` | (2i) 判据 4 条 |
+| 9 | **风扇**：接口无 GPIO 使能（出厂 DTS 无 fan 节点） | 插 5V 风扇应上电即转、无法软件调速；若实测不转 ⇒ 接口本身需查硬件，与 DTS 无关 | 判据 (2j) 反向断言 |
 
 ## 七、与上游的同步口径
 
@@ -191,8 +193,10 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 全部判据脚本与编排结构移植自 [linyueweia/lyw-OS](https://github.com/linyueweia/lyw-OS)
 （LYT T68M 线，2026-10~11 多轮实机验收沉淀：权威件优先级、语义级 DTB 对齐、CI 回读自证、
 A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络栈对齐、roceos 载荷跟版）。
-板级事实取自 [AndroidOL/Archive-DC-A588](https://github.com/AndroidOL/Archive-DC-A588)
-（实机跑通 Armbian 6.1.115 的 DTS/U-Boot/GPU 驱动存档）与定昌官方资料。
+板级事实取自**定昌 BSP 交付的出厂设备树三件套**（`factory/`，来源
+[linyueweia/DC-A588](https://github.com/linyueweia/DC-A588) `armbian-conf/dc-a588-bsp-dts/`）
+与规格书 V04；[AndroidOL/Archive-DC-A588](https://github.com/AndroidOL/Archive-DC-A588)
+提供 U-Boot/GPU 驱动存档与 EVB7 参考树（后者不可作出厂依据，见第十节）。
 
 ## 九、构建可靠性实锤（2026-11-29，按此口径维护）
 
@@ -203,7 +207,7 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 | `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 75 条判据 |
 | 同方案 H88K 固件 1.4G、DC 仅约 800M | `BOARD_FIRMWARE_INSTALL="-full"` 拉入 `armbian-firmware-full`（1.2GB） | HH 仓改为空值走精简 `armbian-firmware`（923MB），与官方 minimal 口径一致 |
 | 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；75 条判据正向断言 + 原厂审计白名单注明依据 |
-| 风扇/电源轨/LED 全部改错，白跑两轮构建（r10-r11） | **把 EVB7 公版 DTB 当成出厂真值**，据此"补"了 5 条出厂根本没有的 regulator、把 LED 从 GPIO4_B0 改到 GPIO3_B7 | 全部回退；引入 `pin-map-audit.py` 逐脚对照 + `IP_OFF` 反向判据；详见第十节 |
+| 风扇/电源轨/LED 全部改错，白跑两轮构建（2026-11-29） | **把 EVB7 公版 DTB 当成出厂真值**，据此"补"了 5 条出厂根本没有的 regulator、把 LED 从 GPIO4_B0 改到 GPIO3_B7 | 全部回退；引入 `pin-map-audit.py` 逐脚对照 + `IP_OFF` 反向判据；详见第十节 |
 
 > 维护原则：这六条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
 > 改动 CI 编排时逐条对照；判据与口径只改 `tools/` 下的脚本，工作流文件不复制字面量。
