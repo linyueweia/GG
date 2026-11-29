@@ -320,7 +320,7 @@ DTB**，所以「本仓与出厂一致」的成立范围必须写清楚：
 | SYS LED = `GPIO3_B7` / ACTIVE_HIGH / `heartbeat` | 三份独立 dtsi（本基线、unifreq 存档、本仓）逐字节一致 | 部分 | LED 不亮或状态显示错 |
 | `vcc-3v8-4g` / `vcc5v0-host` 两条 GPIO 轨存在 | 同上三份一致；引脚与规格书 4G/USB 供电相符 | 部分 | 4G 模组或 USB Host 口不上电 |
 | `rng` okay / `vepu` disabled | 基线单方 | **是** | TRNG 退化到软件熵池（不影响启动） |
-| `aliases` 只有 mmc0/mmc1 | 基线单方 | **是** | 有 udev/by-path 兜底 |
+| `aliases` mmc0/mmc1/mmc2 序号 | 基线单方（mmc2 由内核树 `rk3588-linux.dtsi` 提供） | **是** | 有 udev/by-path 兜底 |
 | `dwc3_0` = host + `extcon`、无 fusb302 | 基线单方 | **是** | Type-C 角色切换行为不同 |
 
 最坏后果是**功能缺失，不是硬件损坏**。这也是当前取"跟随 BSP 源码件"而不是

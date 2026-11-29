@@ -31,7 +31,7 @@
 | `hdptxphy_hdmi0/1` | 写作 `&hdptxphy0/1`（PCIe/SATA 模式） | **`&hdptxphy_hdmi0/1` 均 okay**（HDMI 模式） | PHY 归 HDMI；SATA0 走 `combphy0_ps`，两者不冲突 |
 | `rng`（TRNG） | 删除 | **okay** | 原厂使能，删除会让 `hw_random` 退化到软件熵池 |
 | `vepu` | disabled | disabled | 两边一致（编码走 `rkvenc0/1`） |
-| `aliases` mmc | 0/1/2 三条 | **0/1 两条**（无 `mmc2`） | 有 udev by-path 兜底，影响低 |
+| `aliases` mmc | dts 里显式写 0/1/2 | dts 里只写 0/1，**mmc2 由内核树 `rk3588-linux.dtsi` 提供** —— 两版编译产物都是 mmc0/1/2，无实际差异 | 无 |
 
 ## 三、本仓相对本基线的增强（只有 3 处）
 
