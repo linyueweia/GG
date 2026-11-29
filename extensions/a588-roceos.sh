@@ -93,9 +93,13 @@ function post_post_debootstrap_tweaks__a588_roceos() {
 	rm -rf "$stage"
 
 	# ── 网卡：全部走设备树（官方写法），扩展不装任何网卡运行时补丁件 ──
-	# eth0 = gmac0（rgmii-rxid + tx_delay=0x43，定昌出厂实测值，全在 DTS 里）；
-	# eth1 = RTL8111（PCIe 2x1l1，驱动 r8169 内建）。与 iNextOS 官方板级
-	#（easepi-r1/r2/h88k）一致：**没有任何网卡运行时服务**。
+	# eth0 = gmac0（rgmii-rxid + tx_delay=0x43，定昌出厂实测值，全在 DTS 里；
+	#        PHY 节点带 eee-broken-1000t 关 1000T 的 EEE —— vendor 6.1 的 stmmac
+	#        恒以 rx_clk_runs_in_lpi=0 调 phy_init_eee，LPI 期间停 xMII RX 时钟，
+	#        唤醒竞争失败即静默丢帧）；
+	# eth1 = RTL8111（PCIe 2x1l1，驱动 r8169 内建；不走 phylib，EEE/ASPM 由
+	#        驱动自身兜底）。与 iNextOS 官方板级（easepi-r1/r2/h88k）一致：
+	#        **没有任何网卡运行时服务**。
 
 	# ── 启用服务 ──────────────────────────────────────────────────────
 	# 不用 chroot_sdcard systemctl enable：T68M 线实测在构建容器里

@@ -17,7 +17,7 @@ DC_iNextOS/
 ├── extensions/a588-roceos.sh         # roceos 网页后台 + 更新防护（移植自 t68m-roceos.sh）
 ├── official-roceos.txt               # roceos 载荷 pin 唯一真源（CI 自动跟版改写）
 ├── tools/
-│   ├── board-parity-check.py         # A588 专属 DTB 判据（57 条，语义绑定 + 合成 DTB 自测）
+│   ├── board-parity-check.py         # A588 专属 DTB 判据（64 条，语义绑定 + 合成 DTB 自测）
 │   ├── dts-lint.py                   # 板级 DTS 纯文本语法门（秒级）
 │   ├── gpt-fix.py                    # GPT 元数据校验/修复（MBR 表时自动跳过）
 │   ├── packages-parity-check.py      # 包集合 vs 官方 minimal 口径核对
@@ -66,8 +66,22 @@ DC_iNextOS/
 - **内核写法**：vendor 6.1 的 `dwmac-rk` 只认 `rgmii-rxid`/`rgmii` + MAC 侧 `tx_delay/rx_delay`；
   `rgmii-id` 在 vendor 分支会把延迟位清零（T68M 线实测丢包 65~90%）。A588 权威件本身就是
   `rgmii-rxid` + `tx_delay=0x43`，与官方写法一致，**保持原样**。
-- **EEE**：按官方默认保持打开，不装任何关闭件，不在 DTB 写 `eee-broken-*`
-  （T68M 线 2026-10-17 复核推翻 EEE 假设的教训直接继承）。CI 反向断言。
+- **EEE：千兆口在 PHY 节点写 `eee-broken-1000t`（只关 1000BASE-T，100M 完全不动）**。
+  生效链（vendor 6.1 内核逐行核实）：`phy_device.c:2074 genphy_config_eee_advert()`
+  在协商前把该位从 `MDIO_AN_EEE_ADV` 清零 → `phy_init_eee()` 中 `common = adv & lp`
+  不含 1000T → `phy_check_valid()` 失败 → EEE 不启用 → 永不进 LPI。
+  不关的后果：`stmmac_main.c` 恒以 `rx_clk_runs_in_lpi=0` 调用 `phy_init_eee()`
+  （`dwmac-rk.c` 全文 3272 行无该值赋值入口、`stmmac_platform.c` 无同名 DT 属性）
+  ⇒ `clk_stop_enable=1` ⇒ PHY 在 LPI 期间停掉 xMII RX 时钟，唤醒竞争失败即静默丢帧
+  （carrier 仍 up、协商仍 1000M、错误计数不涨、下级设备自分配 169.254、拔插即恢复）。
+  **时间线澄清**：T68M 线 2026-10-17 那条"推翻 EEE 假设"的结论是在**另一台设备**
+  （主路由 XCK）上复核得出的；**2026-10-28 已在 T68M 实机推翻**（eth1 EEE active、
+  LPI 进出 1568/1570 次、`phy_eee_wakeup_error_n=1`，改判两个 RTL8211F 千兆口全部
+  加该属性）。H88K 继承的是 10-28 的定案，本仓与之对齐。CI 正向断言。
+  内核树另有 13 个板级 DTS 使用同一写法。
+- **eth1 = RTL8111（PCIe 网卡，r8169）**：DT 的 EEE 属性对它无效（不走 phylib）；
+  其 ASPM 由驱动自身兜底——`r8169_main.c` 的 `rtl_aspm_is_safe()` 判定芯片未经验证
+  即调 `pci_disable_link_state(pdev, PCIE_LINK_STATE_L1)`，不需额外配置。
 - **网卡零运行时补丁**：一切在设备树。镜像里不得出现 gmac-delay/eee-off/gpioset 常驻服务。
 - **分区表 = MBR**（`IMAGE_PARTITION_TABLE="msdos"`）：根除"镜像 dd 进更大的卡 → GPT 备份头
   失配 → 内核拒表 → Waiting for root device"的坑（T68M 线 2026-10-27 实锤后定案根除）。
@@ -83,14 +97,14 @@ DC_iNextOS/
 ```
 upstream(比对 easepi-v26.02 HEAD ↔ last-upstream-sha)
    └→ roceos(官方 stable_arm 最新版 → 重建载荷 → 发 release → 改两处 pin)
-        └→ dtb(cpp+dtc 编板级 DTB ≈4 分钟 + 57 条判据；红 ⇒ 不开整机)
+        └→ dtb(cpp+dtc 编板级 DTB ≈4 分钟 + 64 条判据；红 ⇒ 不开整机)
              └→ build(整机构建 ≈90 分钟 + 镜像自证 + 产物上传)
 ```
 
 - 手动触发：`workflow_dispatch`，`task=auto|check|build|dtb`；
 - 每日 03:00（CST）自动跑：上游无变化且 roceos 无新版 ⇒ 不白烧 90 分钟；
 - 镜像自证（全部可复查）：`_minimal` 文件名 / MBR 表 / 内嵌 RK3588 DDR 固件指纹 /
-  U-Boot FIT magic / 板级 DTB 57 条 / 更新防护（apt pin + 9 个空壳固件包）/ ttyFIQ0 mask /
+  U-Boot FIT magic / 板级 DTB 64 条 / 更新防护（apt pin + 9 个空壳固件包）/ ttyFIQ0 mask /
   无 NetworkManager + networking·dnsmasq 启用 / 包集合口径 / udev eth0·eth_order /
   `.default-network` / roceos 三服务 + nginx + Flask 栈 chroot 实测导入。
 - 产物：`inextos-dc-a588`（`.img.xz` + sha256），retention 14 天。

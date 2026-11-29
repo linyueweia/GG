@@ -664,6 +664,31 @@
 	rgmii_phy: phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c22";
 		reg = <0x1>;
+		/* 千兆口只关 1000BASE-T 的 EEE，100M 完全不动。
+		 *
+		 * 依据（vendor 6.1 内核逐行核实的机制链）：
+		 *   phy_device.c:2074 genphy_config_eee_advert()
+		 *     phy_modify_mmd(MDIO_AN_EEE_ADV, mask=broken, set=0) ← 协商前从 PHY
+		 *     通告里把 1000T 位清零 ⇒ 对端读到的 LPABLE 不含 1000T
+		 *   → phy.c phy_init_eee(): common = adv & lp 无 1000T
+		 *     → phy_check_valid(1000, FULL, common) 失败 → return -EPROTONOSUPPORT
+		 *   → stmmac_main.c 里 EEE 不启用 ⇒ 不进 LPI ⇒ 无 xMII RX 时钟唤醒竞争
+		 *
+		 * 为什么必须关（RTL8211F + stmmac 的固有缺陷）：
+		 *   stmmac_main.c 以 phy_init_eee(phy, !rx_clk_runs_in_lpi) 调用，
+		 *   而 rx_clk_runs_in_lpi 在 dwmac-rk.c（全文 3272 行）无任何赋值入口、
+		 *   stmmac_platform.c 也无同名 DT 属性 ⇒ 恒为 0 ⇒ clk_stop_enable=1
+		 *   ⇒ phy.c 置 MDIO_PCS_CTRL1_CLKSTOP_EN，PHY 在 LPI 期间停掉 xMII RX 时钟，
+		 *   来包时唤醒竞争失败即静默丢帧。
+		 *   症状指纹：carrier 仍 up、协商仍 1000M、错误计数不涨，但整口收不到包，
+		 *   下级设备 30s 后自分配 169.254，拔插网线即恢复。
+		 *
+		 * 内核树另有 13 个板级 DTS 使用同一写法；H88K（同 RTL8211F +
+		 * 同 vendor 6.1 内核）即为实机踩到该症状后加此属性定案。
+		 * 注：eth1 的 RTL8111 是 PCIe 网卡（r8169），不走 phylib，
+		 *     且 r8169 自身有 pci_disable_link_state(PCIE_LINK_STATE_L1) 兜底，无需此属性。
+		 */
+		eee-broken-1000t;
 	};
 };
 

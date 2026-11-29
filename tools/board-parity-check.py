@@ -203,6 +203,20 @@ def r_cells(path, prop, want, why=""):
     return rule
 
 
+def r_cells_all(path, prop, want, why=""):
+    """逐 cell 严格比对（用于 reset-delays-us 这类有序数值序列）。"""
+    def rule(n, ph):
+        v = n.get(path, {}).get(prop)
+        if v is None:
+            return "%s 缺属性 %s" % (path, prop)
+        c = cells(v)
+        got = [hx(x) for x in c]
+        exp = [hx(x) for x in want]
+        return None if got == exp else "%s %s=%s，期望 %s%s" % (
+            path, prop, got, exp, ("（%s）" % why) if why else "")
+    return rule
+
+
 def r_str(path, prop, want):
     def rule(n, ph):
         if path not in n:
@@ -312,8 +326,21 @@ GROUPS = [
         ("gmac0 PHY@1 存在（rgmii_phy，mdio 子节点无显式 status=默认 okay）",
          r_has(PHY0, "reg", "权威件写法：PHY 节点不带 status，默认 okay")),
         ("gmac0 PHY reg=<0x1>", r_cells(PHY0, "reg", 1)),
-        ("gmac0 PHY 无 eee-broken-*（按官方默认 EEE 打开，T68M 线已证实 LPI 无害）",
-         r_not_has(PHY0, "eee-broken-1000t")),
+        ("gmac0 PHY 必须带 eee-broken-1000t（关 1000T 的 EEE）：vendor 6.1 的"
+         " stmmac 恒以 rx_clk_runs_in_lpi=0 调 phy_init_eee ⇒ clk_stop_enable=1 ⇒"
+         " LPI 期间停 xMII RX 时钟，唤醒竞争失败即静默丢帧（carrier 仍 up、"
+         "协商仍 1000M、错误计数不涨、拔插即恢复）",
+         r_has(PHY0, "eee-broken-1000t")),
+        ("gmac0 PHY 不得带 eee-broken-100tx（100M 的 EEE 无害，无需连坐）",
+         r_not_has(PHY0, "eee-broken-100tx")),
+        ("gmac0 PHY 复位脚 = <&gpio4 PA11 ACTIVE_LOW>（snps,reset-gpio，出厂原值）",
+         r_gpio(G0, "snps,reset-gpio", GPIO4, 11, 1)),
+        ("gmac0 PHY 复位时序 = 0/20000/100000 us（出厂原值，短了 PHY 起不来）",
+         r_cells_all(G0, "snps,reset-delays-us", [0, 20000, 100000])),
+        ("gmac0 snps,axi-config 在位（AXI 突发参数，缺则吞吐异常）",
+         r_has(G0, "snps,axi-config")),
+        ("gmac0 snps,mtl-tx-config 在位（TX 队列，缺则发送队列退化）",
+         r_has(G0, "snps,mtl-tx-config")),
     ]),
     ("(2e) eth1 = RTL8111@pcie2x1l1；miniPCIe 口 = pcie2x1l0", [
         ("pcie2x1l1 okay（RTL8111 宿主，缺则 eth1 消失）", r_status(PCIE_RTL8111)),
@@ -324,6 +351,10 @@ GROUPS = [
          r_gpio(PCIE_MINIPCIE, "reset-gpios", GPIO1, 12, 0)),
         ("pcie2x1l0 rockchip,skip-scan-in-resume（休眠唤醒不重扫，权威件原值）",
          r_has(PCIE_MINIPCIE, "rockchip,skip-scan-in-resume")),
+        ("pcie2x1l1 linux,pci-domain=3（udev 依此把 RTL8111 命名为 eth1）",
+         r_cells(PCIE_RTL8111, "linux,pci-domain", 3)),
+        ("pcie2x1l1 bus-range=0x30..0x3f（⇒ BDF 0003:31:00.0，与 udev 规则一致）",
+         r_cells_all(PCIE_RTL8111, "bus-range", [0x30, 0x3f])),
     ]),
     ("(2e+) 板载 WiFi = AP6255（BCM43455 SDIO）：出厂地面真相 extracted.dts L8328 "
      "wifi_chip_type=ap6255；出厂 DTB sdio=disabled（出厂固件未拉起），本仓按"
@@ -404,10 +435,16 @@ def synth_tree():
         "/": {},
         G0: {"status": _s("okay"), "phy-mode": _s("rgmii-rxid"),
              "clock_in_out": _s("output"), "tx_delay": _p32(0x43),
+             "snps,reset-gpio": _p32(0x02, 11, 1),
+             "snps,reset-delays-us": _p32(0, 20000, 100000),
+             "snps,axi-config": _p32(0x06),
+             "snps,mtl-tx-config": _p32(0x07),
              "phandle": _p32(0x01)},
-        PHY0: {"reg": _p32(1)},
+        PHY0: {"reg": _p32(1), "eee-broken-1000t": b""},
         PCIE_RTL8111: {"status": _s("okay"),
-                       "reset-gpios": _p32(0x02, 2, 0)},
+                       "reset-gpios": _p32(0x02, 2, 0),
+                       "linux,pci-domain": _p32(3),
+                       "bus-range": _p32(0x30, 0x3f)},
         PCIE_MINIPCIE: {"status": _s("okay"),
                         "reset-gpios": _p32(0x03, 12, 0),
                         "rockchip,skip-scan-in-resume": b""},
@@ -480,10 +517,20 @@ def selftest():
         ("sdio bus-width 4→2", [(pic(SDIO, "bus-width"), b"\x02\x00\x00\x00")]),
         ("pwrseq REG_ON 引脚 C4→C5", [(pic(PWRSEQ, "reset-gpios") + 4, _p32(21))]),
         ("aliases mmc2 改址（WiFi 序号漂移）", [(pic(ALIASES, "mmc2"), b"/mmc@fe2d0001\x00")]),
+        ("gmac0 PHY 误删 eee-broken-1000t（EEE 复活 → 静默丢包风险）", None,
+         lambda t: t[PHY0].pop("eee-broken-1000t")),
+        ("gmac0 PHY 复位时序 20000→2000us", [(pic(G0, "snps,reset-delays-us") + 4, _p32(2000))]),
+        ("pcie2x1l1 bus-range 0x30→0x40（eth1 命名失配）", [(pic(PCIE_RTL8111, "bus-range"), _p32(0x40))]),
     ]
-    for i, (name, patches) in enumerate(cases):
+    for i, case in enumerate(cases):
+        name, patches = case[0], case[1]
+        mutator = case[2] if len(case) > 2 else None
         dst = os.path.join(tmp, "neg%d.dtb" % i)
-        if patches is None:
+        if mutator is not None:
+            tr = synth_tree()
+            mutator(tr)
+            open(dst, "wb").write(build_dtb(tr))
+        elif patches is None:
             tr = synth_tree()
             tr[PMIC]["system-power-controller"] = b""
             open(dst, "wb").write(build_dtb(tr))

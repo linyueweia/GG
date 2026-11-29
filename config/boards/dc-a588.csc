@@ -1,11 +1,16 @@
 # Rockchip RK3588 octa core, DingChang DC_A588 board（安卓广告机/直播机/NAS 多面手）
 #   compatible: dcztl,dc-a588 / rockchip,rk3588
-#   NET : 1x GbE (gmac0@fe1b0000 → eth0, RTL8211F, rgmii-rxid + tx_delay=0x43)
-#         + 1x RTL8111 GbE (pcie2x1l1@fe180000, 域3 bus 0x31 → 0003:31:00.0 → eth1)
+#   NET : 1x GbE (gmac0@fe1b0000 → eth0, RTL8211F, rgmii-rxid + tx_delay=0x43,
+#         PHY 节点带 eee-broken-1000t 关 1000T EEE——vendor 6.1 的 stmmac 恒以
+#         rx_clk_runs_in_lpi=0 调 phy_init_eee ⇒ LPI 停 xMII RX 时钟 ⇒ 静默丢帧)
+#         + 1x RTL8111 GbE (pcie2x1l1@fe180000, 域3 bus 0x31 → 0003:31:00.0 → eth1；
+#         r8169 不走 phylib，EEE/ASPM 由驱动自身兜底)
 #   STO : eMMC 64G (sdhci@fe2e0000) + TF (sdmmc@fe2c0000) + SATA0 @fe210000（板上唯一原生 SATA）
 #   USB : USB2 host ×2 组 + USB3.0 外置座子 (usbhost_dwc3_0@fcd00000) + Type-C OTG (dwc3_0@fc000000)
 #   DISP: HDMI0+HDMI1 + DP0/DP1 + HDMI-IN (hdmirx@fdee0000，256MB CMA 预留)
-#   WLAN: 标称 AP6275P（板上实际 DTB 的 SDIO 主控 sdmmc1=disabled，WiFi 现状未证实 → 不作断言，见 README TODO）
+#   WLAN: 板载 AP6255（BCM43455，SDIO 接口 WiFi5）。出厂 DTB 的 sdio 主控 =disabled，
+#         本仓按 easepi-r2 同款 bring-up：&sdio + sdio_pwrseq（REG_ON=GPIO0_C4）+
+#         hym8563 32k LPO，固件由 armbian-firmware 提供（brcmfmac43455）
 #   PMIC: RK806 单体（SPI2 attach，rk806single@0）；RTC hym8563；音频 es8388；4G 座 = mini PCIe（USB 通道）
 #
 # ── 板级 DTS 的权威件与旁证 ──────────────────────────────────────────────

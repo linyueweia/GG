@@ -4,7 +4,7 @@
 factory-parity-audit.py —— DC_A588 板级 DTB vs 原厂地面真相 全树语义审计
 
 为什么有这个工具：
-  board-parity-check.py 只断言"本仓改过/覆写过的项"（42→57 条判据）。
+  board-parity-check.py 只断言"本仓改过/覆写过的项"（42→64 条判据）。
   用户要求"全部最终完美检验原厂 DTS"——即把原厂 DTB（docs-ref/extracted.dts，
   板上实机 dump）整树重编回二进制，与本仓构建产物 DTB 做**逐节点、逐属性**
   的语义对齐，任何"原厂使能但本仓变了/丢了"的点必须当场报红。
@@ -110,6 +110,11 @@ PROP_WHITELIST = {
     ("/", "model"): "原厂 model 沿用 EVB7 模板串（'Firefly roc-rk3399-pc PLUS'），本仓为真实板名",
     ("/", "compatible"): "原厂 = rk3588-evb7-lp4-v10 模板值；本仓 dcztl,dc-a588 为板级实名",
     ("/", "serial-number"): "出厂整机序列号（OTP），不可复制",
+    ("/ethernet@fe1b0000/mdio/phy@1", "eee-broken-1000t"):
+        "本仓主动关闭 1000T 的 EEE。出厂 Android 树未做（其 bootloader/kernel 组合不同），"
+        "而 vendor 6.1 的 stmmac 恒以 rx_clk_runs_in_lpi=0 调 phy_init_eee ⇒ LPI 期间"
+        "停 xMII RX 时钟 ⇒ 唤醒竞争失败即静默丢帧（carrier 仍 up、协商仍 1000M、"
+        "错误计数不涨）。H88K 同 PHY 同内核实机定案；内核树另有 13 个 DTS 同写法。",
 }
 
 # 前缀级属性豁免：(节点前缀, 属性名或 None=任意属性) → 理由
