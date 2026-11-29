@@ -208,8 +208,9 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 | 同方案 H88K 固件 1.4G、DC 仅约 800M | `BOARD_FIRMWARE_INSTALL="-full"` 拉入 `armbian-firmware-full`（1.2GB） | HH 仓改为空值走精简 `armbian-firmware`（923MB），与官方 minimal 口径一致 |
 | 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；75 条判据正向断言 + 原厂审计白名单注明依据 |
 | 风扇/电源轨/LED 全部改错，白跑两轮构建（2026-11-29） | **把 EVB7 公版 DTB 当成出厂真值**，据此"补"了 5 条出厂根本没有的 regulator、把 LED 从 GPIO4_B0 改到 GPIO3_B7 | 全部回退；引入 `pin-map-audit.py` 逐脚对照 + `IP_OFF` 反向判据；详见第十节 |
+| dtb 快验报 350 条硬红，本地同命令 0 条（run 46271662688） | 快验那条手写 `dtc` 漏了 `-@`，丢 348 个 `/pinctrl/*` 组；此前对照件是 EVB7 也缺组，两边对等所以一直没暴露 | 快验 `dtc` 补 `-@`；审计工具加"节点数骤降"体检；详见 10.5 |
 
-> 维护原则：这六条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
+> 维护原则：这七条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
 > 改动 CI 编排时逐条对照；判据与口径只改 `tools/` 下的脚本，工作流文件不复制字面量。
 
 ## 十、出厂 DTS 溯源与全量对齐（2026-11-29 定案，改 DTS 前必读）
@@ -269,7 +270,22 @@ python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb build/board.dtb
 python3 tools/pin-map-audit.py factory/rk3588-dc-a588.dtb build/board.dtb
 ```
 
-编译本地 DTB 时必须带 `-@`（`dtc -@ -I dts -O dtb`）。vendor 树的 pinctrl 带
-`/omit-if-no-ref/`，不加 `-@` 会丢 348 个 `/pinctrl/*` 组（1539→1143 节点），
-一次性产生 348 条假红。RK 内核 Makefile 自带 `-@`，CI 不受影响；
-`factory-parity-audit.py` 已加体检：节点数骤降时直接提示这一点。
+### 10.5 编译 DTB 必须带 `-@`（这条踩过）
+
+vendor 树的 pinctrl 节点带 `/omit-if-no-ref/`，`dtc` 不加 `-@` 会把没有被 label
+引用的组整段丢弃：**1539 → 1143 节点，少 348 个 `/pinctrl/*`**。拿真实出厂件
+（1536 节点，含这 348 组）去比对，会一次性炸出 350 条硬红。
+
+- RK 内核 Makefile 的 `dtc_cmd` 自带 `-@`，**正式构建产物一直是完整的**；
+- 但 CI 的 dtb 快验是手写 `dtc`，**2026-11-29 就漏了这个 `-@`**（run 46271662688
+  实锤：审计对象换成真实出厂件后报 350 条红，本地带 `-@` 是 0 条）。此前用 EVB7
+  的 `extracted.dts` 当对照件，两边都缺组，所以这个洞一直没暴露。已补齐；
+- `factory-parity-audit.py` 有体检：本仓 DTB 节点数骤降时直接提示“dtc 没加 `-@`”。
+
+本地复现口径：
+
+```bash
+cpp -nostdinc -I include -I arch/arm64/boot/dts/rockchip -undef -D__DTS__ \
+    -x assembler-with-cpp arch/arm64/boot/dts/rockchip/rk3588-dc-a588.dts -o /tmp/b.dts
+dtc -@ -I dts -O dtb -o /tmp/b.dtb /tmp/b.dts
+```
