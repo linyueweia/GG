@@ -276,6 +276,16 @@ jobs:
           set -e
           python3 a588/tools/board-parity-check.py /tmp/rk3588-dc-a588.dtb
 
+      - name: 原厂地面真相全树审计（factory-parity-audit，硬红必须为 0）
+        # 原厂 DTB（板上实机 dump）重编回二进制，与本仓构建产物做
+        # 逐节点/逐属性语义对齐；任何"原厂使能但本仓丢失/变体"的点直接红。
+        # 已知树代差异（Armbian rkr5.1 vs 出厂 Android BSP）与权威件豁免
+        # 逐条记录在工具白名单内，审计报告可复核。
+        run: |
+          set -e
+          dtc -I dts -O dtb -o /tmp/factory.dtb a588/docs-ref/extracted.dts
+          python3 a588/tools/factory-parity-audit.py /tmp/factory.dtb /tmp/rk3588-dc-a588.dtb
+
       - name: 上传 DTB（本机可复核，也是整机构建的对照件）
         uses: actions/upload-artifact@v4
         with:
