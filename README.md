@@ -18,7 +18,7 @@ DC_iNextOS/
 ├── extensions/a588-roceos.sh         # roceos 网页后台 + 更新防护（移植自 t68m-roceos.sh）
 ├── official-roceos.txt               # roceos 载荷 pin 唯一真源（CI 自动跟版改写）
 ├── tools/
-│   ├── board-parity-check.py         # A588 专属 DTB 判据（68 条，语义绑定 + 合成 DTB 自测 19/19）
+│   ├── board-parity-check.py         # A588 专属 DTB 判据（79 条，语义绑定 + 合成 DTB 自测 21/21）
 │   ├── factory-parity-audit.py       # 原厂地面真相 vs 构建 DTB 全树语义审计（硬红必须 0）
 │   ├── dts-lint.py                   # 板级 DTS 纯文本语法门（秒级）
 │   ├── gpt-fix.py                    # GPT 元数据校验/修复（MBR 表时自动跳过）
@@ -45,6 +45,8 @@ DC_iNextOS/
 | WiFi | **板载 AP6255**（BCM43455，SDIO mmc@fe2d0000；出厂 DTB 出厂侧 disabled，本仓 bring-up） | 地面真相 extracted.dts L8328 + (2e+) 判据 |
 | SYS LED | `work_led` = **GPIO3_B7 / ACTIVE_HIGH / heartbeat**（`/leds/work`）。官方 BSP 存档误写成 GPIO4_B0（该脚是 `vcc5v0-host` 的 USB 5V 使能）+ `timer`，本仓已纠正 | 出厂 DTB `extracted.dts:4104-4112`（GPIO3_B7 全树唯一引用）+ `extracted.dts:3225-3233`（GPIO4_B0 = vcc5v0-host） |
 | 4G | mini PCIe 座（走 USB 通道），宿主 `pcie2x1l0@fe170000` | 权威件 + 前期分析 |
+| 风扇 | **5V 风扇电源轨**由 `fan-regulator` 控制：GPIO4_A5 高有效、boot-on + always-on（不做温控，上电即转） | 出厂 DTB `extracted.dts:2142-2149` |
+| 电源轨（GPIO 使能） | USB host 5V=`vcc5v0_host` GPIO4_B0（高）/ 4G·USB3 3.8V=`vcc-3v8-4g` GPIO3_B4（**低**）/ mini PCIe 3.3V=`vcc3v3-pcie` GPIO2_B4（高）/ TF 3.3V=`vcc-3v3-sd-s0-regulator`（无 GPIO） | 出厂 DTB `extracted.dts:3225-3233`、`2142-2149`、`vcc3v3-pcie` 段 |
 
 ## 二、与 T68M 线的关键差异（RK3568 → RK3588 平移要点）
 
@@ -100,13 +102,13 @@ DC_iNextOS/
 ```
 upstream(比对 easepi-v26.02 HEAD ↔ last-upstream-sha)
    └→ roceos(官方 stable_arm 最新版 → 重建载荷 → 发 release → 改两处 pin)
-        └→ dtb(cpp+dtc 编板级 DTB ≈1-2 分钟 + 68 条判据 + 原厂全树审计；红 ⇒ 不开整机)
+        └→ dtb(cpp+dtc 编板级 DTB ≈1-2 分钟 + 79 条判据 + 原厂全树审计；红 ⇒ 不开整机)
              └→ build(整机构建 1h25m~1h50m + 镜像自证 + 自动发正式 Release)
 ```
 
 - 手动触发：`workflow_dispatch`，`task=auto|check|build|dtb`。
   **只要会走到构建（auto / build），就先强制过 DTB 快验**——`task=build` 曾因条件只放行
-  `auto|dtb` 而跳过整个快验（2026-11-29 修复），等于 68 条判据（含 gmac0 PHY 的
+  `auto|dtb` 而跳过整个快验（2026-11-29 修复），等于 79 条判据（含 gmac0 PHY 的
   `eee-broken-1000t` 断言）一条不跑就进整机，网口修复没有任何兜底。
 - **零缓存策略（2026-11-29 定案，勿再加回）**：全仓不使用任何 `actions/cache`，
   连 `docker/setup-qemu-action` 的 binfmt 镜像缓存也关闭（`cache-image: false`）。
@@ -127,7 +129,7 @@ upstream(比对 easepi-v26.02 HEAD ↔ last-upstream-sha)
   basename 比对，缺一即红。所有 `gh` 调用显式带 `-R $GITHUB_REPOSITORY`
   （工作区根不是 git 仓库，缺省会 `fatal: not a git repository`）。
 - 镜像自证（全部可复查）：`_minimal` 文件名 / MBR 表 / 内嵌 RK3588 DDR 固件指纹 /
-  U-Boot FIT magic / 板级 DTB 68 条 / 原厂全树审计硬红 0 / 更新防护（apt pin + 9 个空壳固件包）/
+  U-Boot FIT magic / 板级 DTB 79 条 / 原厂全树审计硬红 0 / 更新防护（apt pin + 9 个空壳固件包）/
   ttyFIQ0 mask / 无 NetworkManager + networking·dnsmasq 启用 / 包集合口径 / udev eth0·eth_order /
   `.default-network` / roceos 三服务 + nginx + Flask 栈 chroot 实测导入。
 - 产物：`inextos-dc-a588`（`.img.xz` ≈800MB + 双 sha256），Artifacts 保留 14 天；
@@ -193,10 +195,11 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 |---|---|---|
 | Release 发布后自证报红，但资产其实齐全（r6） | 回读用带目录的 `build/output/images/x.img.sha` 去比资产 basename | 逐件取 `basename` 比对；三用例干跑（含逐字节复现原错误）验证 |
 | 构建 4m33s 挂掉：`Bare repo worktree gitdir not found` + `exit 43`（run 46261130264 / r8） | 缓存了 worktree（`cache/sources`）却漏掉其指针目标（`cache/git-bare`）；框架检出无自愈分支 | **移除全部 actions/cache**（含 binfmt 镜像缓存）+ 干净状态断言 + 结论写入工作流文件头 |
-| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 68 条判据 |
+| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 79 条判据 |
 | 同方案 H88K 固件 1.4G、DC 仅约 800M | `BOARD_FIRMWARE_INSTALL="-full"` 拉入 `armbian-firmware-full`（1.2GB） | HH 仓改为空值走精简 `armbian-firmware`（923MB），与官方 minimal 口径一致 |
-| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；68 条判据正向断言 + 原厂审计白名单注明依据 |
+| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；79 条判据正向断言 + 原厂审计白名单注明依据 |
+| 风扇不转 / 4G·mini PCIe 可能不上电（BSP 删光电源轨） | 官方 BSP 把 `fan-regulator`、`vcc-3v8-4g`、`vcc3v3-pcie`、`vcc5v0_host`、`vcc-3v3-sd-s0` 五个 regulator-fixed 全删或注释（因为 BSP 把 GPIO4_B0 挪去当 LED、GPIO4_A5 误以为被 fun_gpios 占用），负载开关 EN 悬空 | 按出厂原值全部恢复，节点名/属性集与出厂逐项对齐；判据 +11 条（(2j) 组，含 supply 引用与极性断言），白名单删掉 6 条掩盖项，自测 21/21 |
 | SYS LED 不亮 + USB 供电随心跳抖动（继承官方 BSP 笔误） | BSP 把注释掉的 `vcc5v0-host` 使能脚 GPIO4_B0 填进了 `&leds`（`timer` 触发），真 LED（GPIO3_B7）无人驱动 | 删除该覆盖，回到 dtsi 出厂真值 GPIO3_B7/ACTIVE_HIGH/heartbeat；判据 +4 条（含「绝不可指向 GPIO4_B0」反向断言），自测 19/19 |
 
-> 维护原则：这六条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
+> 维护原则：这七条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
 > 改动 CI 编排时逐条对照；判据与口径只改 `tools/` 下的脚本，工作流文件不复制字面量。

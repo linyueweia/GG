@@ -218,7 +218,49 @@
 		vin-supply = <&vcc12v_dcin>;
 	};
 */
-/*
+	/* 风扇 5V：出厂 /fan-regulator，GPIO4_A5 高有效、boot-on + always-on。
+	 * BSP 里被删，只剩 vendor 参数表里的 fun_gpios = <&gpio4 RK_PA5>（Android 侧
+	 * 由 HAL 读参数控制，Linux 无任何驱动消费该属性）⇒ GPIO4_A5 实际悬空，
+	 * 5V 风扇负载开关不导通，风扇不转。 */
+	fan_5v: fan-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "fan-5v-regulator";
+		regulator-boot-on;
+		regulator-always-on;
+		enable-active-high;
+		gpio = <&gpio4 RK_PA5 GPIO_ACTIVE_HIGH>;
+	};
+	/* 4G / USB3 host 3.8V：出厂 /vcc-3v8-4g，regulator-name = "vcc-usb30-host"，
+	 * GPIO3_B4【低有效】、boot-on + always-on。BSP 删掉后该脚悬空。 */
+	vcc_3v8_4g: vcc-3v8-4g {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-usb30-host";
+		regulator-boot-on;
+		regulator-always-on;
+		gpio = <&gpio3 RK_PB4 GPIO_ACTIVE_LOW>;
+	};
+	/* mini PCIe 3.3V：出厂 /vcc3v3-pcie，GPIO2_B4 高有效、3.3V、startup 5ms。
+	 * 出厂未加 always-on（由 pcie 驱动经 vpcie3v3-supply 使能）；本仓 mini PCIe 座
+	 * 供 4G 模块，为保证模块上电时序不依赖链路扫描结果，加 boot-on + always-on。 */
+	vcc3v3_pcie: vcc3v3-pcie {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc3v3_pcie";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-boot-on;
+		regulator-always-on;
+		enable-active-high;
+		startup-delay-us = <5000>;
+		gpios = <&gpio2 RK_PB4 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&vcc12v_dcin>;
+	};
+	/* TF 卡 3.3V：出厂 /vcc-3v3-sd-s0-regulator（无 GPIO，PMIC 直供，仅作 supply 锚点） */
+	vcc_3v3_sd_s0: vcc-3v3-sd-s0-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_3v3_sd_s0";
+		enable-active-high;
+		pinctrl-names = "default";
+	};
 	vcc5v0_host: vcc5v0-host {
 		compatible = "regulator-fixed";
 		regulator-name = "vcc5v0_host";
@@ -232,7 +274,6 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&vcc5v0_host_en>;
 	};
-*/
 	vcc_mipicsi0: vcc-mipicsi0-regulator {
 		compatible = "regulator-fixed";
 		gpio = <&gpio1 RK_PB1 GPIO_ACTIVE_HIGH>;
@@ -695,6 +736,8 @@
 
 &pcie2x1l0 {
 	reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_HIGH>;
+	/* mini PCIe 3.3V 轨（出厂 pcie@fe170000 亦有此引用） */
+	vpcie3v3-supply = <&vcc3v3_pcie>;
 	rockchip,skip-scan-in-resume;
 	status = "okay";
 };
@@ -773,13 +816,11 @@
 				<3 RK_PB7 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
-/*
 	usb {
 		vcc5v0_host_en: vcc5v0-host-en {
 			rockchip,pins = <4 RK_PB0 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
-*/
 	usb-typec {
 		usbc0_int: usbc0-int {
 			rockchip,pins = <0 RK_PD3 RK_FUNC_GPIO &pcfg_pull_up>;
@@ -965,6 +1006,8 @@
 */
 &sdmmc {
 	status = "okay";
+	/* TF 卡 3.3V 轨（出厂 mmc@fe2c0000 亦有此引用） */
+	vmmc-supply = <&vcc_3v3_sd_s0>;
 };
 
 // ── WiFi SDIO（板载 AP6255）──────────────────────────────────────────────

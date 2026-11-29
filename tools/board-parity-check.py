@@ -267,6 +267,21 @@ def r_gpio_not(path, prop, bank, why=""):
     return rule
 
 
+def r_ph(path, prop, target, why=""):
+    """断言单 cell phandle 属性指向指定节点（supply 类）。"""
+    def rule(n, ph):
+        v = n.get(path, {}).get(prop)
+        if v is None:
+            return "%s 缺属性 %s" % (path, prop)
+        c = cells(v)
+        if not c:
+            return "%s %s 为空" % (path, prop)
+        got = ph.get(c[0])
+        return None if got == target else "%s %s 指向 %r，期望 %s%s" % (
+            path, prop, got, target, ("（%s）" % why) if why else "")
+    return rule
+
+
 def r_has(path, prop, why=""):
     def rule(n, ph):
         if path not in n:
@@ -310,6 +325,11 @@ PWRSEQ = "/sdio-pwrseq"                         # WiFi 上电时序
 ALIASES = "/aliases"                            # mmc 序号锁定（出厂地面真相）
 GPIO0 = "/pinctrl/gpio@fd8a0000"                # RK_PC4=REG_ON、RK_PB2=host_wake
 LEDS = "/leds/work"                             # 板载 SYS LED（出厂唯一 /leds/work）
+FAN = "/fan-regulator"                          # 风扇 5V：GPIO4_A5 高有效
+V38 = "/vcc-3v8-4g"                             # 4G/USB3 3.8V：GPIO3_B4 低有效
+V5H = "/vcc5v0-host"                            # USB host 5V：GPIO4_B0 高有效
+V33P = "/vcc3v3-pcie"                           # mini PCIe 3.3V：GPIO2_B4 高有效
+V33SD = "/vcc-3v3-sd-s0-regulator"              # TF 3.3V（无 GPIO，PMIC 直供）
 USB2_NODES = ("/usb@fc800000", "/usb@fc840000", "/usb@fc880000", "/usb@fc8c0000")
 IP_BLOCKS = (
     "/vdpu@fdb50400", "/vepu@fdb50000",
@@ -319,6 +339,7 @@ IP_BLOCKS = (
 )
 
 GPIO1 = "/pinctrl/gpio@fec20000"
+GPIO2 = "/pinctrl/gpio@fec30000"
 GPIO3 = "/pinctrl/gpio@fec40000"
 GPIO4 = "/pinctrl/gpio@fec50000"
 
@@ -436,6 +457,27 @@ GROUPS = [
         ("work_led 默认触发器 = heartbeat（出厂原值）",
          r_str(LEDS, "linux,default-trigger", "heartbeat")),
     ]),
+    ("(2j) 出厂电源轨 regulator-fixed（BSP 存档整段删除 → 负载开关 EN 悬空；"
+     "按 extracted.dts 原值恢复并锁定）", [
+        ("风扇 5V 节点存在（缺则 GPIO4_A5 悬空、风扇不转）", r_has(FAN, "compatible")),
+        ("风扇 5V 使能脚 = <&gpio4 PA5 ACTIVE_HIGH>（出厂原值）",
+         r_gpio(FAN, "gpio", GPIO4, 5, 0)),
+        ("风扇 5V always-on（出厂该轨常开，不做温控）",
+         r_has(FAN, "regulator-always-on")),
+        ("4G/USB3 3.8V 节点存在（出厂 /vcc-3v8-4g）", r_has(V38, "compatible")),
+        ("4G/USB3 3.8V 使能脚 = <&gpio3 PB4 ACTIVE_LOW>（出厂低有效，极性写反会常关）",
+         r_gpio(V38, "gpio", GPIO3, 12, 1)),
+        ("USB host 5V 节点存在（出厂 /vcc5v0-host）", r_has(V5H, "compatible")),
+        ("USB host 5V 使能脚 = <&gpio4 PB0 ACTIVE_HIGH>（出厂原值）",
+         r_gpio(V5H, "gpio", GPIO4, 8, 0)),
+        ("mini PCIe 3.3V 节点存在（出厂 /vcc3v3-pcie）", r_has(V33P, "compatible")),
+        ("mini PCIe 3.3V 使能脚 = <&gpio2 PB4 ACTIVE_HIGH>（出厂原值）",
+         r_gpio(V33P, "gpios", GPIO2, 12, 0)),
+        ("mini PCIe 口引用 3.3V 轨（否则驱动不会使能，模块不上电）",
+         r_ph("/pcie@fe170000", "vpcie3v3-supply", V33P)),
+        ("TF 槽引用 3.3V 轨（出厂 mmc@fe2c0000 vmmc-supply）",
+         r_ph("/mmc@fe2c0000", "vmmc-supply", V33SD)),
+    ]),
 ]
 
 RULES = [(name, rule) for _, items in GROUPS for name, rule in items]
@@ -478,13 +520,14 @@ def synth_tree():
                        "bus-range": _p32(0x30, 0x3f)},
         PCIE_MINIPCIE: {"status": _s("okay"),
                         "reset-gpios": _p32(0x03, 12, 0),
+                        "vpcie3v3-supply": _p32(0x09),
                         "rockchip,skip-scan-in-resume": b""},
         GPIO4: {"phandle": _p32(0x02)},
         GPIO1: {"phandle": _p32(0x03)},
         "/pinctrl": {},
         EMMC: {"status": _s("okay"), "bus-width": _p32(8),
                "mmc-hs400-enhanced-strobe": b""},
-        TF: {"status": _s("okay"), "no-sdio": b""},
+        TF: {"status": _s("okay"), "no-sdio": b"", "vmmc-supply": _p32(0x08)},
         SATA0: {"status": _s("okay")},
         "/hdmi@fde80000": {"status": _s("okay")},
         "/hdmi@fdea0000": {"status": _s("okay")},
@@ -499,6 +542,17 @@ def synth_tree():
         "/leds": {"compatible": _s("gpio-leds")},
         LEDS: {"gpios": _p32(0x06, 15, 0),
                "linux,default-trigger": _s("heartbeat")},
+        # 出厂电源轨（GPIO 使能脚按出厂原值）
+        FAN: {"compatible": _s("regulator-fixed"), "gpio": _p32(0x02, 5, 0),
+              "regulator-always-on": b""},
+        V38: {"compatible": _s("regulator-fixed"), "gpio": _p32(0x06, 12, 1),
+              "regulator-always-on": b""},
+        V5H: {"compatible": _s("regulator-fixed"), "gpio": _p32(0x02, 8, 0),
+              "regulator-always-on": b""},
+        V33P: {"compatible": _s("regulator-fixed"), "gpios": _p32(0x07, 12, 0),
+               "phandle": _p32(0x09)},
+        V33SD: {"compatible": _s("regulator-fixed"), "phandle": _p32(0x08)},
+        GPIO2: {"phandle": _p32(0x07)},
         # 板载 WiFi（AP6255）bring-up 全链路
         GPIO0: {"phandle": _p32(0x04)},
         WLAN: {"wifi_chip_type": _s("ap6255"),
@@ -561,6 +615,10 @@ def selftest():
          [(pic(LEDS, "linux,default-trigger"), b"timer\x00\x00\x00\x00\x00")]),
         ("work_led 误指向 GPIO4_B0（BSP 笔误：USB host 5V 使能脚当 LED）", None,
          lambda t: t[LEDS].__setitem__("gpios", _p32(0x02, 8, 1)), 2),
+        ("风扇使能脚 PA5→PA6（负载开关打不开，风扇不转）",
+         [(pic(FAN, "gpio") + 4, _p32(6))]),
+        ("4G 3.8V 极性 LOW→HIGH（低有效写成高有效 → 该轨常关）",
+         [(pic(V38, "gpio") + 8, _p32(0))]),
     ]
     for i, case in enumerate(cases):
         name, patches = case[0], case[1]
