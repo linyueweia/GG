@@ -14,6 +14,9 @@
 #   ④ build   ：整机构建 + 产物上传 + 镜像自证 + **自动发布固件 GitHub Release**
 #               （tag 形如 dc-a588-<UTC日期>-r<run_number>，含 .img.xz + 双 sha256 + 发布说明，
 #                直接发布为正式 Release）
+#   缓存：build/cache/sources（内核/U-Boot worktree，增量编译）+ build/cache/rootfs
+#         （rootfs tarball）跨 run 复用，dtb job 的内核树 tarball 也缓存。
+#         首轮冷缓存仍慢；第二次构建起显著提速（内核增量 + 免 debootstrap）。
 #
 # 定时触发只有这一条链：上游无变化且 roceos 无新版 ⇒ 前三步几分钟跑完就结束。
 # 手动触发用 inputs.task 只做其中一段。
@@ -222,11 +225,25 @@ jobs:
           echo "--- board-parity-check 自测（内存合成 DTB + 字节级负例）---"
           python3 a588/tools/board-parity-check.py --selftest
 
+      - name: Restore kernel tarball cache（DTB 快验用的内核树片段）
+        # ~250MB codeload 包缓存复用，省 1-2 分钟下载；key 带 run_id 滚动刷新。
+        uses: actions/cache@v4
+        with:
+          path: /tmp/kern.tar.gz
+          key: kern-tar-rk-6.1-rkr5.1-${{ github.run_id }}
+          restore-keys: |
+            kern-tar-rk-6.1-rkr5.1-
+
       - name: 取内核树里的 dts / dt-bindings（codeload tar 片段）
         run: |
           set -e
-          curl -fL --retry 3 -o /tmp/kern.tar.gz \
-            https://codeload.github.com/armbian/linux-rockchip/tar.gz/refs/heads/rk-6.1-rkr5.1
+          if [ -s /tmp/kern.tar.gz ]; then
+            echo "--- 命中内核树缓存，跳过下载"
+            ls -lh /tmp/kern.tar.gz
+          else
+            curl -fL --retry 3 -o /tmp/kern.tar.gz \
+              https://codeload.github.com/armbian/linux-rockchip/tar.gz/refs/heads/rk-6.1-rkr5.1
+          fi
           ls -lh /tmp/kern.tar.gz
           mkdir -p kern
           tar -xzf /tmp/kern.tar.gz -C kern --strip-components=1 --wildcards \
@@ -291,6 +308,24 @@ jobs:
           repository: jjm2473/armbian-easepi
           ref: easepi-v26.02
           path: build
+
+      - name: Restore build caches（内核 worktree + rootfs，跨 run 加速）
+        # 框架刻意不用 ccache（USE_CCACHE 默认 no：kernel worktree 复用更有效）。
+        # 两个目录跨 run 缓存后：
+        #   cache/sources —— 内核/U-Boot 源码 worktree（含上次编译的 .o）：内核增量编译，
+        #                    全量编内核 ~40-60 分钟 → 增量通常 ~10 分钟以内
+        #   cache/rootfs  —— rootfs tarball（debootstrap + 包安装产物）：直接解包，
+        #                    省 ~15-30 分钟
+        # 滚动 key：restore 按前缀回退取最近一次，save 用 run_id 新 key（永不冲突）。
+        # GitHub 缓存仓库总量 10GB，按 LRU 淘汰；本仓两目录合计约 3-5GB，安全。
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/cache/sources
+            build/cache/rootfs
+          key: a588-buildcache-v1-${{ github.run_id }}
+          restore-keys: |
+            a588-buildcache-v1-
 
       - name: Inject DC_A588 board support
         run: |
@@ -747,3 +782,26 @@ jobs:
               || { echo "!! 发布后回读缺资产: $a"; exit 1; }
           done
           echo "✅ 已发布并回读验证：https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+
+      - name: Prune stale rootfs cache tarballs（防缓存配额膨胀）
+        # rootfs tarball 按 年月+包集合哈希 命名，跨 run 会累积；只留最近 2 个
+        # （当次 + 上一版回退），其余删除后再保存缓存。
+        if: success()
+        run: |
+          set -eu
+          if [ -d build/cache/rootfs ]; then
+            ls -1t build/cache/rootfs/*.tar.zst 2>/dev/null | tail -n +3 | while read -r f; do
+              echo "清理过期 rootfs 缓存: $(basename "$f")"; rm -f "$f"
+            done || true
+            du -sh build/cache/sources build/cache/rootfs 2>/dev/null || true
+          fi
+
+      - name: Save build caches（供下次构建增量加速）
+        # 构建成功才保存；worktree 里已带本次内核编译产物，下次跑增量。
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/cache/sources
+            build/cache/rootfs
+          key: a588-buildcache-v1-${{ github.run_id }}
