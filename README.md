@@ -237,6 +237,7 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 | model | `DCZTL DC A588`，compatible `dcztl,dc-a588` / `rockchip,rk3588` |
 | 为什么比上一版可信 | ① 完整内核树：`dc-a588.sh`（板级构建脚本）、`boot.its`、开机 logo、标准 dt 目录；② 同一份 DTS 在其 5.10 与 6.1 两棵树里逐字节相同；③ 全文无 `fusb302` / `vbus5v0_typec` / `sdio_pwrseq` 等第三方 bring-up 段落 |
 | 证据上限 | 它是"设计版真值"，不是"flash 里那一份"。厂商发布时可能另改（改 model、关功能、动分区） |
+| 采用状态 | **2026-11-30 定案**：业主指定以本仓库 DTS 为出厂基线。此后 dts/dtsi 只做「基线全文 + 末尾声明增强」，不再换锚点 |
 
 完整坐标、下载方式、SHA-256、复现命令：`factory/SOURCE.md`。
 
@@ -307,10 +308,11 @@ cpp -nostdinc -I include -I arch/arm64/boot/dts/rockchip -undef -D__DTS__ \
 dtc -@ -I dts -O dtb -o /tmp/b.dtb /tmp/b.dts
 ```
 
-### 10.6 基线的证据边界与复核通道（**本条仍未关闭**）
+### 10.6 基线的证据边界与复核通道（采用已定案，边界保留备用）
 
 基线是 BSP 源码件，**我们依然没有原厂 Android 12 / Ubuntu / DB12 固件镜像里的
-DTB**，所以「本仓与出厂一致」的成立范围必须写清楚：
+DTB**，所以「本仓与出厂一致」的成立范围必须写清楚。采用已定案（10.1），
+本节只界定**每条结论的强度**，不再作为选择依据：
 
 | 结论 | 独立证据 | 依赖基线 | 若基线错 |
 |---|---|---|---|
