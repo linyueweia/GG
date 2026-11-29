@@ -17,7 +17,7 @@ DC_iNextOS/
 ├── extensions/a588-roceos.sh         # roceos 网页后台 + 更新防护（移植自 t68m-roceos.sh）
 ├── official-roceos.txt               # roceos 载荷 pin 唯一真源（CI 自动跟版改写）
 ├── tools/
-│   ├── board-parity-check.py         # A588 专属 DTB 判据（42 条，语义绑定 + 合成 DTB 自测）
+│   ├── board-parity-check.py         # A588 专属 DTB 判据（57 条，语义绑定 + 合成 DTB 自测）
 │   ├── dts-lint.py                   # 板级 DTS 纯文本语法门（秒级）
 │   ├── gpt-fix.py                    # GPT 元数据校验/修复（MBR 表时自动跳过）
 │   ├── packages-parity-check.py      # 包集合 vs 官方 minimal 口径核对
@@ -40,7 +40,7 @@ DC_iNextOS/
 | 显示 | HDMI0+HDMI1+DP0/DP1；**HDMI-IN**（hdmirx@fdee0000，预留 256MB CMA） | 权威件 + 旁证 |
 | PMIC | RK806 单体，SPI2 attach（`/spi@feb20000/rk806single@0`） | 内核树 rk806-single.dtsi + 旁证 |
 | RTC / 音频 | hym8563 / es8388 | 权威件 |
-| WiFi | 标称 AP6275P；**旁证 DTB 里 SDIO 主控 sdmmc1=disabled** → 现状未证实 | 旁证 DTB（见 TODO-1） |
+| WiFi | **板载 AP6255**（BCM43455，SDIO mmc@fe2d0000；出厂 DTB 出厂侧 disabled，本仓 bring-up） | 地面真相 extracted.dts L8328 + (2e+) 判据 |
 | 4G | mini PCIe 座（走 USB 通道），宿主 `pcie2x1l0@fe170000` | 权威件 + 前期分析 |
 
 ## 二、与 T68M 线的关键差异（RK3568 → RK3588 平移要点）
@@ -83,14 +83,14 @@ DC_iNextOS/
 ```
 upstream(比对 easepi-v26.02 HEAD ↔ last-upstream-sha)
    └→ roceos(官方 stable_arm 最新版 → 重建载荷 → 发 release → 改两处 pin)
-        └→ dtb(cpp+dtc 编板级 DTB ≈4 分钟 + 42 条判据；红 ⇒ 不开整机)
+        └→ dtb(cpp+dtc 编板级 DTB ≈4 分钟 + 57 条判据；红 ⇒ 不开整机)
              └→ build(整机构建 ≈90 分钟 + 镜像自证 + 产物上传)
 ```
 
 - 手动触发：`workflow_dispatch`，`task=auto|check|build|dtb`；
 - 每日 03:00（CST）自动跑：上游无变化且 roceos 无新版 ⇒ 不白烧 90 分钟；
 - 镜像自证（全部可复查）：`_minimal` 文件名 / MBR 表 / 内嵌 RK3588 DDR 固件指纹 /
-  U-Boot FIT magic / 板级 DTB 42 条 / 更新防护（apt pin + 9 个空壳固件包）/ ttyFIQ0 mask /
+  U-Boot FIT magic / 板级 DTB 57 条 / 更新防护（apt pin + 9 个空壳固件包）/ ttyFIQ0 mask /
   无 NetworkManager + networking·dnsmasq 启用 / 包集合口径 / udev eth0·eth_order /
   `.default-network` / roceos 三服务 + nginx + Flask 栈 chroot 实测导入。
 - 产物：`inextos-dc-a588`（`.img.xz` + sha256），retention 14 天。
@@ -119,7 +119,7 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 
 | # | 事项 | 怎么核对 | 判据落点 |
 |---|---|---|---|
-| 1 | **WiFi 现状**：旁证 DTB 里 sdmmc1=disabled、chip 标称不一（权威件 ap6275p / 板上 ap6255）。本板 WiFi 可能本来就不通 | 刷镜像后 `dmesg | grep -iE 'brcmfmac|ap6275|sdio'`；或安卓下确认 WiFi 是否可用 | 现状不在 42 条判据内；证实后再加断言 |
+| 1 | **WiFi（AP6255）实机验证**：DTS 已 bring-up（&sdio + sdio_pwrseq + ap6255），固件三件套镜像内断言已有 | 刷镜像后 `dmesg | grep -iE 'brcmfmac|wlan'`（应见 `brcmfmac mmc2:xxx: Firmware loaded`）；`nmcli dev` 出 wlan0 | (2e+) 判据 12 条 + 扩展自检固件断言 |
 | 2 | **eth1 的 BDF**：udev 用推导值 `0003:31:00.0` | 实机 `dmesg | grep r8169` / `lspci | grep -i rtl8111`，与 udev 规则比对 | `dc-a588.csc` 的 udev 段 |
 | 3 | **DDR blob 可用性**：默认 v1.18 是否训练通过 | 上电看串口（uart2，1500000n8）；无输出 ⇒ 走 T68M 路线换 blob | `build.yml` (0) 段指纹断言收紧 |
 | 4 | **4G 模块枚举**：mini PCIe 4G 走 USB，落点主机控制器未知 | 插 4G 后 `lsusb`，确认 usb4g 规则是否需要补 | udev 段（v1 未加 usb4g） |

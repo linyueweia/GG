@@ -4,7 +4,8 @@
 #
 # 移植自 T68M 线 extensions/t68m-roceos.sh（已实机验证），改动仅三处：
 #   ① 函数名/提示换 a588 前缀；② WiFi 固件段保留（载荷内的 aic8800 目录无害，
-#      本板 WiFi 为 AP6275P，固件由 armbian-firmware 提供，见 README TODO）；
+#      本板 WiFi 为 AP6255 板载模组，驱动 brcmfmac（BRCMFMAC=m），固件由
+#      armbian-firmware 提供，镜像内断言见下方自检段）；
 #   ③ 其余逻辑（服务启用手法、更新防护、ttyFIQ0 收尾）逐行同源。
 #
 # 为什么用扩展 + post_post_debootstrap_tweaks 这个早期钩子：
@@ -63,8 +64,11 @@ function post_post_debootstrap_tweaks__a588_roceos() {
 	rm -f "${SDCARD}/etc/nginx/sites-enabled/default"
 
 	# ── 载荷内置固件目录（如有）──────────────────────────────────
-	# 本板 WiFi = AP6275P（brcmfmac，固件由 armbian-firmware 提供），不依赖载荷；
-	# 载荷里的 aic8800 固件目录照拷不删 —— 与 T68M 同源、无副作用。
+	# 本板 WiFi = AP6255 板载模组（BCM43455，SDIO；出厂 DTB 地面真相
+	# docs-ref/extracted.dts L8328），驱动 brcmfmac（内核 BRCMFMAC=m）。
+	# 固件三件套由 armbian-firmware（源自 armbian/firmware 仓库）提供：
+	#   brcm/brcmfmac43455-sdio.bin + .clm_blob + .txt（通用 nvram）。
+	# 下面自检段对三件逐个断言——缺任一 WiFi 都不会起来，必须当场红。
 	if [[ -d "${stage}/lib/firmware/aic8800" ]]; then
 		mkdir -p "${SDCARD}/lib/firmware"
 		cp -a "${stage}/lib/firmware/aic8800" "${SDCARD}/lib/firmware/"
@@ -173,6 +177,12 @@ function post_post_debootstrap_tweaks__a588_roceos() {
 	[[ -L "${SDCARD}/etc/systemd/system/serial-getty@ttyFIQ0.service" ]] || { display_alert "ttyFIQ0 getty not masked" "$EXTENSION" "err"; fail=1; }
 	[[ -L "${SDCARD}/etc/nginx/sites-enabled/roceos.conf" ]] || { display_alert "nginx site not enabled" "$EXTENSION" "err"; fail=1; }
 	[[ -e "${SDCARD}/etc/nginx/sites-enabled/default" ]] && { display_alert "default site still present" "$EXTENSION" "err"; fail=1; }
+	# ── WiFi（AP6255）固件三件套必须在镜像内（armbian-firmware 提供）──
+	for f in lib/firmware/brcm/brcmfmac43455-sdio.bin \
+		lib/firmware/brcm/brcmfmac43455-sdio.clm_blob \
+		lib/firmware/brcm/brcmfmac43455-sdio.txt; do
+		[[ -f "${SDCARD}/${f}" ]] || { display_alert "WiFi firmware missing: ${f}" "$EXTENSION" "err"; fail=1; }
+	done
 	[[ $fail == 0 ]] || exit_with_error "a588 roceos customization self-check failed"
 
 	display_alert "roceos web UI installed and enabled (DC_A588)" "$EXTENSION" "info"

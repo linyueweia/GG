@@ -273,6 +273,11 @@ EMMC = "/mmc@fe2e0000"
 TF = "/mmc@fe2c0000"
 SATA0 = "/sata@fe210000"
 HDMIRX = "/hdmirx-controller@fdee0000"
+SDIO = "/mmc@fe2d0000"                          # 板载 WiFi AP6255 的 SDIO 主控
+WLAN = "/wireless-wlan"                         # wlan-platdata（REG_ON/host_wake）
+PWRSEQ = "/sdio-pwrseq"                         # WiFi 上电时序
+ALIASES = "/aliases"                            # mmc 序号锁定（出厂地面真相）
+GPIO0 = "/pinctrl/gpio@fd8a0000"                # RK_PC4=REG_ON、RK_PB2=host_wake
 USB2_NODES = ("/usb@fc800000", "/usb@fc840000", "/usb@fc880000", "/usb@fc8c0000")
 IP_BLOCKS = (
     "/vdpu@fdb50400", "/vepu@fdb50000",
@@ -319,6 +324,37 @@ GROUPS = [
          r_gpio(PCIE_MINIPCIE, "reset-gpios", GPIO1, 12, 0)),
         ("pcie2x1l0 rockchip,skip-scan-in-resume（休眠唤醒不重扫，权威件原值）",
          r_has(PCIE_MINIPCIE, "rockchip,skip-scan-in-resume")),
+    ]),
+    ("(2e+) 板载 WiFi = AP6255（BCM43455 SDIO）：出厂地面真相 extracted.dts L8328 "
+     "wifi_chip_type=ap6255；出厂 DTB sdio=disabled（出厂固件未拉起），本仓按"
+     " easepi-r2 同款 bring-up：&sdio 使能 + mmc-pwrseq 上电 + hym8563 32k LPO", [
+        ("wifi_chip_type=ap6255（出厂 DTB 原值，不得写 ap6275p）",
+         r_str(WLAN, "wifi_chip_type", "ap6255")),
+        ("WIFI,poweren_gpio = <&gpio0 PC4 ACTIVE_HIGH>（REG_ON，出厂原值）",
+         r_gpio(WLAN, "WIFI,poweren_gpio", GPIO0, 20, 0)),
+        ("WIFI,host_wake_irq = <&gpio0 PB2 ACTIVE_HIGH>（出厂原值）",
+         r_gpio(WLAN, "WIFI,host_wake_irq", GPIO0, 10, 0)),
+        ("sdio 主控 mmc@fe2d0000 okay（出厂 disabled，bring-up 必改）",
+         r_status(SDIO)),
+        ("sdio 支持卡型 supports-sdio（缺则 brcmfmac 永远扫不到）",
+         r_has(SDIO, "supports-sdio")),
+        ("sdio bus-width=4（SDIO 3.0 四线）", r_cells(SDIO, "bus-width", 4)),
+        ("sdio max-frequency=150MHz（easepi-r2 同值）",
+         r_cells(SDIO, "max-frequency", 150000000)),
+        ("sdio 挂接 mmc-pwrseq（上电时序交给 pwrseq 核心）",
+         r_has(SDIO, "mmc-pwrseq")),
+        ("sdio non-removable（WiFi 模组不可热拔）", r_has(SDIO, "non-removable")),
+        ("sdio_pwrseq reset-gpios = <&gpio0 PC4 ACTIVE_LOW>（同 REG_ON 脚，"
+         "rk3588 EVB 官方写法 poweren/pwrseq 共存）",
+         r_gpio(PWRSEQ, "reset-gpios", GPIO0, 20, 1)),
+        ("sdio_pwrseq 32k LPO 时钟来自 hym8563（clock-names=ext_clock）",
+         r_str(PWRSEQ, "clock-names", "ext_clock")),
+        ("sdio_pwrseq 上电后延时 200ms（easepi-r2 同值）",
+         r_cells(PWRSEQ, "post-power-on-delay-ms", 200)),
+        ("aliases mmc0=eMMC（出厂序号，rootfs mmcblk0 稳定）",
+         r_str(ALIASES, "mmc0", EMMC)),
+        ("aliases mmc1=TF（出厂序号）", r_str(ALIASES, "mmc1", TF)),
+        ("aliases mmc2=WiFi SDIO（出厂序号）", r_str(ALIASES, "mmc2", SDIO)),
     ]),
     ("(2f) USB 全家：USB2 host ×2 组 + USB3 drd/host glue", [
         ("usbdrd3_0 glue okay", r_status("/usbdrd3_0")),
@@ -390,6 +426,18 @@ def synth_tree():
         "/usbhost3_0": {"status": _s("okay")},
         "/usbhost3_0/usb@fcd00000": {"status": _s("okay")},
         PMIC: {},
+        # 板载 WiFi（AP6255）bring-up 全链路
+        GPIO0: {"phandle": _p32(0x04)},
+        WLAN: {"wifi_chip_type": _s("ap6255"),
+               "WIFI,poweren_gpio": _p32(0x04, 20, 0),
+               "WIFI,host_wake_irq": _p32(0x04, 10, 0)},
+        PWRSEQ: {"reset-gpios": _p32(0x04, 20, 1),
+                 "clock-names": _s("ext_clock"),
+                 "post-power-on-delay-ms": _p32(200)},
+        SDIO: {"status": _s("okay"), "supports-sdio": b"",
+               "bus-width": _p32(4), "max-frequency": _p32(150000000),
+               "mmc-pwrseq": _p32(0x05), "non-removable": b""},
+        ALIASES: {"mmc0": _s(EMMC), "mmc1": _s(TF), "mmc2": _s(SDIO)},
     }
     for p in USB2_NODES:
         t[p] = {"status": _s("okay")}
@@ -428,6 +476,10 @@ def selftest():
         ("pcie2x1l1 引脚 PA2→PA3", [(pic(PCIE_RTL8111, "reset-gpios") + 4, _p32(3))]),
         ("hdmirx okay→disab", [(pic(HDMIRX, "status"), b"disab")]),
         ("usbhost3_0 okay→disab", [(pic("/usbhost3_0", "status"), b"disab")]),
+        ("wifi_chip_type ap6255→ap6256", [(pic(WLAN, "wifi_chip_type"), b"ap6256\x00")]),
+        ("sdio bus-width 4→2", [(pic(SDIO, "bus-width"), b"\x02\x00\x00\x00")]),
+        ("pwrseq REG_ON 引脚 C4→C5", [(pic(PWRSEQ, "reset-gpios") + 4, _p32(21))]),
+        ("aliases mmc2 改址（WiFi 序号漂移）", [(pic(ALIASES, "mmc2"), b"/mmc@fe2d0001\x00")]),
     ]
     for i, (name, patches) in enumerate(cases):
         dst = os.path.join(tmp, "neg%d.dtb" % i)

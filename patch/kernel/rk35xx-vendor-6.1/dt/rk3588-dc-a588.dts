@@ -12,7 +12,17 @@
 
 / {
         model = "DCZTL DC A588";
-        compatible = "dcztl,dc-a588", "rockchip,rk3588";	
+        compatible = "dcztl,dc-a588", "rockchip,rk3588";
+
+        /* mmc 序号锁定出厂地面真相（extracted.dts aliases）：mmc0=eMMC、
+         * mmc1=TF、mmc2=板载 WiFi SDIO——不锁则 probe 顺序决定编号，
+         * rootfs 若按 mmcblk0 引用会在极端顺序下指向 TF。 */
+        aliases {
+                mmc0 = &sdhci;
+                mmc1 = &sdmmc;
+                mmc2 = &sdio;
+        };
+
 	
 	/* If hdmirx node is disabled, delete the reserved-memory node here. */
 	reserved-memory {
@@ -266,12 +276,29 @@
 
 	wireless_wlan: wireless-wlan {
 		compatible = "wlan-platdata";
-		wifi_chip_type = "ap6275p";
+		// 板载 WiFi = AP6255（BCM43455，SDIO），出厂 DTB 地面真相：
+		// docs-ref/extracted.dts L8328-8335（wifi_chip_type = "ap6255"）。
+		// 驱动 brcmfmac（内核 BRCMFMAC=m），固件 brcmfmac43455-sdio.* 由
+		// armbian-firmware 提供（bin + clm_blob + 通用 nvram txt 三件齐全）。
+		wifi_chip_type = "ap6255";
 		pinctrl-names = "default";
 		pinctrl-0 = <&wifi_host_wake_irq>, <&wifi_poweren_gpio>;
 		WIFI,host_wake_irq = <&gpio0 RK_PB2 GPIO_ACTIVE_HIGH>;
 		WIFI,poweren_gpio = <&gpio0 RK_PC4 GPIO_ACTIVE_HIGH>;
 		status = "okay";
+	};
+
+	// WiFi 上电时序（mmc-pwrseq-simple）：brcmfmac/SDIO 核心按 reset-gpios
+	// （WIFI_REG_ON = GPIO0_C4，与 WIFI,poweren_gpio 同脚——rk3588 EVB 官方
+	// 写法即两者共存）在 mmc 扫描前拉电，32k LPO 时钟来自板载 hym8563 RTC。
+	sdio_pwrseq: sdio-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		clocks = <&hym8563>;
+		clock-names = "ext_clock";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_enable_h>;
+		post-power-on-delay-ms = <200>;
+		reset-gpios = <&gpio0 RK_PC4 GPIO_ACTIVE_LOW>;
 	};
 };
 
@@ -765,6 +792,11 @@
 		wifi_poweren_gpio: wifi-poweren-gpio {
 			rockchip,pins = <0 RK_PC4 RK_FUNC_GPIO &pcfg_pull_up>;
 		};
+
+		// sdio_pwrseq 的 WIFI_REG_ON 引脚复用（GPIO0_C4）
+		wifi_enable_h: wifi-enable-h {
+			rockchip,pins = <0 RK_PC4 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
 	};
 };
 
@@ -907,6 +939,30 @@
 };
 */
 &sdmmc {
+	status = "okay";
+};
+
+// ── WiFi SDIO（板载 AP6255）──────────────────────────────────────────────
+// 引脚复用 sdiom1_pins（gpio3_A0~A5，func2）取自出厂 DTB 地面真相
+// extracted.dts L993（sdiom1-pins，phandle 0xf6 挂在 mmc@fe2d0000）；
+// 时序参数逐项同源 iNextOS 官方 easepi-r2（同为 AP6255，已实机验证）。
+&sdio {
+	pinctrl-0 = <&sdiom1_pins>;
+	max-frequency = <150000000>;
+	no-sd;
+	no-mmc;
+	supports-sdio;
+	bus-width = <4>;
+	disable-wp;
+	cap-sd-highspeed;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	mmc-pwrseq = <&sdio_pwrseq>;
+	non-removable;
+	num-slots = <1>;
+	rockchip,default-sample-phase = <90>;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104; // SDIO 3.0
 	status = "okay";
 };
 
