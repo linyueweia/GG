@@ -688,14 +688,31 @@ jobs:
         # 构建成功 ⇒ 把 .img.xz + 双 sha256 发成 GitHub Release（永久保留，不随 Artifacts 过期）。
         # tag 规则：dc-a588-<UTC日期>-r<run_number>，同名 tag 重跑用 --clobber 覆盖资产。
         # 实机验证通过前一律 --prerelease；通过后把这一行去掉即可转正。
+        # 预检四条（任一不过即红，绝不带病发布）：文件齐/非空、大小≤2GiB（Release 单文件上限）、
+        # .xz.sha 与 .img.xz 实际内容一致、三件套同目录。
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          IMGXZ=$(ls build/output/images/*.img.xz | head -n1)
+          IMGDIR=build/output/images
+          ls -lh "$IMGDIR"/ || { echo "!! images 目录不存在"; exit 1; }
+          IMGXZ=$(ls "$IMGDIR"/*.img.xz 2>/dev/null | head -n1)
           [ -n "$IMGXZ" ] || { echo "!! 未找到 .img.xz 产物"; exit 1; }
-          ls -lh "$IMGXZ" "$IMGXZ.sha" "$IMGXZ.xz.sha"
+          # 预检 1：三件套存在且非空（${IMGXZ%.xz}.sha 是压缩前 .img 的校验，也一并发布留档）
+          for f in "$IMGXZ" "$IMGXZ.sha" "${IMGXZ%.xz}.sha"; do
+            [ -s "$f" ] || { echo "!! 缺产物或空文件: $f"; exit 1; }
+          done
+          # 预检 2：大小上限（GitHub Release 单资产 2GiB）
+          SIZE=$(stat -c%s "$IMGXZ")
+          echo "镜像大小: $SIZE 字节"
+          [ "$SIZE" -le $((2 * 1024 * 1024 * 1024)) ] \
+            || { echo "!! .img.xz 超过 2GiB 上限，无法作为 Release 资产（需分卷方案，先人工介入）"; exit 1; }
+          # 预检 3：校验文件与实际内容一致（防止空壳/截断）
+          ( cd "$IMGDIR" && sha256sum -c "$(basename "$IMGXZ").sha" )
+          # 预检 4：同一目录（gh 按相对路径上传）
+          [ "$(dirname "$IMGXZ")" = "$IMGDIR" ] || { echo "!! 产物路径异常"; exit 1; }
+          echo "✅ 预检 4/4 通过，开始发布"
           IMGBASE=$(basename "$IMGXZ")
           TAG="dc-a588-$(date -u +%Y%m%d)-r${GITHUB_RUN_NUMBER}"
           ROCEOS_V=$(sed -n 's/^version:[[:space:]]*//p' a588/official-roceos.txt | head -1)
@@ -705,15 +722,15 @@ jobs:
             echo ""
             echo "| 项 | 值 |"
             echo "|---|---|"
-            echo "| 镜像 | \`$IMGBASE\` |"
+            echo "| 镜像 | \`$IMGBASE\`（$SIZE 字节） |"
             echo "| 构建框架 | jjm2473/armbian-easepi @ easepi-v26.02（上游指纹 \`${UP_SHA}\`） |"
             echo "| roceos 载荷 | v${ROCEOS_V}（official-roceos.txt pin） |"
             echo "| 自证 | DTB 42 条判据全绿 + 镜像引导/分区/网络栈/更新防护/roceos 全链自证通过 |"
-            echo "| 校验 | \`${IMGBASE}.sha\`（.img）/ \`${IMGBASE}.xz.sha\`（.img.xz） |"
+            echo "| 校验 | \`${IMGBASE}.sha\`（.img.xz，下载后 \`sha256sum -c\` 用它）/ \`${IMGBASE%.xz}.sha\`（压缩前 .img 留档） |"
             echo ""
             echo "### 刷机"
-            echo "1. 下载 \`${IMGBASE}\` 与 \`${IMGBASE}.xz.sha\`，本地 \`sha256sum -c\` 校验；"
-            echo "2. 解压后写入 TF 卡（≥32G）：\`xzcat ${IMGBASE} | sudo dd of=/dev/sdX bs=4M status=progress\`；"
+            echo "1. 下载 \`${IMGBASE}\` 与 \`${IMGBASE}.sha\`，放同一目录后 \`sha256sum -c ${IMGBASE}.sha\` 校验；"
+            echo "2. 解压后写入 TF 卡（≥32G）：\`xzcat ${IMGBASE%.xz} | sudo dd of=/dev/sdX bs=4M status=progress\`（Windows 用 balenaEtcher 直接写 .xz）；"
             echo "3. 插卡上电，浏览器访问 \`板子IP\` 进入 iNextOS。"
             echo ""
             echo "⚠️ **本版本未实机验证**（prerelease）：首次刷机请先用 TF 卡启动验证，"
@@ -721,12 +738,16 @@ jobs:
           } > /tmp/rel_notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "release $TAG 已存在 ⇒ 覆盖资产"
-            gh release upload "$TAG" "$IMGXZ" "$IMGXZ.sha" "$IMGXZ.xz.sha" --clobber
+            gh release upload "$TAG" "$IMGXZ" "$IMGXZ.sha" "${IMGXZ%.xz}.sha" --clobber
           else
-            gh release create "$TAG" "$IMGXZ" "$IMGXZ.sha" "$IMGXZ.xz.sha" \
+            gh release create "$TAG" "$IMGXZ" "$IMGXZ.sha" "${IMGXZ%.xz}.sha" \
               --title "iNextOS DC_A588 · $TAG" \
               --notes-file /tmp/rel_notes.md \
               --prerelease
           fi
-          echo "✅ 已发布：https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # 发布后回读自证：资产三件齐 + 可访问，才算真发布成功
+          for a in "$IMGBASE" "$IMGBASE.sha" "${IMGBASE%.xz}.sha"; do
+            gh release view "$TAG" --json assets -q '.assets[].name' | grep -Fxq "$a" \
+              || { echo "!! 发布后回读缺资产: $a"; exit 1; }
+          done
+          echo "✅ 已发布并回读验证：https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
