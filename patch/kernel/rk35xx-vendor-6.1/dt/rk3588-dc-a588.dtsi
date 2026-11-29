@@ -486,6 +486,16 @@
 	status = "okay";
 };
 
+/* 编码器 VPU 与真随机数：板上实际运行 DTB 两者均为 okay（extracted.dts 地面真相），
+ * 权威件（Armbian 底稿）未启用 —— 此处按板上真值补齐。 */
+&vepu {
+	status = "okay";
+};
+
+&rng {
+	status = "okay";
+};
+
 &vdpu_mmu {
 	status = "okay";
 };

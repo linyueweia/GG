@@ -265,7 +265,7 @@ def r_not_has(path, prop, why=""):
 
 # ---------------------------------------------------------------- 判据表
 G0 = "/ethernet@fe1b0000"                       # gmac0（板上唯一 GMAC，eth0）
-PHY0 = G0 + "/mdio/ethernet-phy@1"              # rgmii_phy reg=<0x1>
+PHY0 = G0 + "/mdio/phy@1"              # rgmii_phy reg=<0x1>
 PCIE_MINIPCIE = "/pcie@fe170000"                # pcie2x1l0（mini PCIe 座，域2 bus 0x21）
 PCIE_RTL8111 = "/pcie@fe180000"                 # pcie2x1l1（RTL8111 第二网口，域3 bus 0x31）
 PMIC = "/spi@feb20000/rk806single@0"            # RK806 单体（SPI2 attach）
@@ -281,8 +281,8 @@ IP_BLOCKS = (
     "/iep@fdbb0000", "/jpegd@fdb90000", "/rng@fe378000", "/mpp-srv",
 )
 
-GPIO1 = "/pinctrl/gpio@fe760000"
-GPIO4 = "/pinctrl/gpio@fe770000"
+GPIO1 = "/pinctrl/gpio@fec20000"
+GPIO4 = "/pinctrl/gpio@fec50000"
 
 GROUPS = [
     ("(2b) SoC IP 块 / mpp-srv 必须使能（缺任一 → 硬解/NPU/随机数不可用）", [
@@ -304,7 +304,9 @@ GROUPS = [
         ("gmac0 tx_delay=0x43（定昌出厂实测值）", r_cells(G0, "tx_delay", 0x43)),
         ("gmac0 无 rx_delay（rxid 模式延迟由 PHY 侧产生）",
          r_not_has(G0, "rx_delay")),
-        ("gmac0 PHY@1 存在（rgmii_phy reg=<0x1>）", r_status(PHY0, "okay")),
+        ("gmac0 PHY@1 存在（rgmii_phy，mdio 子节点无显式 status=默认 okay）",
+         r_has(PHY0, "reg", "权威件写法：PHY 节点不带 status，默认 okay")),
+        ("gmac0 PHY reg=<0x1>", r_cells(PHY0, "reg", 1)),
         ("gmac0 PHY 无 eee-broken-*（按官方默认 EEE 打开，T68M 线已证实 LPI 无害）",
          r_not_has(PHY0, "eee-broken-1000t")),
     ]),
@@ -314,29 +316,27 @@ GROUPS = [
          r_gpio(PCIE_RTL8111, "reset-gpios", GPIO4, 2, 0)),
         ("pcie2x1l0 okay（mini PCIe 座，4G/扩展通道）", r_status(PCIE_MINIPCIE)),
         ("pcie2x1l0 reset-gpio = <&gpio1 PB4 ACTIVE_HIGH>",
-         r_gpio(PCIE_MINIPCIE, "reset-gpios", GPIO1, 0x0B, 0)),
+         r_gpio(PCIE_MINIPCIE, "reset-gpios", GPIO1, 12, 0)),
         ("pcie2x1l0 rockchip,skip-scan-in-resume（休眠唤醒不重扫，权威件原值）",
          r_has(PCIE_MINIPCIE, "rockchip,skip-scan-in-resume")),
     ]),
     ("(2f) USB 全家：USB2 host ×2 组 + USB3 drd/host glue", [
         ("usbdrd3_0 glue okay", r_status("/usbdrd3_0")),
-        ("usbdrd_dwc3_0 okay（Type-C OTG）", r_status("/usb@fc000000")),
-        ("usbdrd_dwc3_0 dr_mode=otg", r_str("/usb@fc000000", "dr_mode", "otg")),
+        ("usbdrd_dwc3_0 okay（Type-C OTG）", r_status("/usbdrd3_0/usb@fc000000")),
+        ("usbdrd_dwc3_0 dr_mode=otg", r_str("/usbdrd3_0/usb@fc000000", "dr_mode", "otg")),
         ("usbhost3_0 glue okay（USB3.0 外置座子，多盘扩展主通道）",
          r_status("/usbhost3_0")),
-        ("usbhost_dwc3_0 okay", r_status("/usb@fcd00000")),
+        ("usbhost_dwc3_0 okay", r_status("/usbhost3_0/usb@fcd00000")),
     ] + [("usb2 %s okay" % p, r_status(p)) for p in USB2_NODES]),
     ("(2g) 显示与采集：双 HDMI + HDMI-IN", [
         ("hdmi0 okay", r_status("/hdmi@fde80000")),
         ("hdmi1 okay", r_status("/hdmi@fdea0000")),
         ("hdmirx okay（HDMI IN 采集，缺则直播机功能丢失）", r_status(HDMIRX)),
     ]),
-    ("(2h) PMIC = RK806 单体（SPI attach）：关机句柄必须 vendor 前缀写法", [
-        ("rk806 rockchip,system-power-controller（布尔）",
-         r_has_bool(PMIC, "rockchip,system-power-controller",
-                    "vendor 6.1 只认带前缀的，缺则 poweroff 退化成 halt")),
-        ("rk806 无主线裸名 system-power-controller",
-         r_not_has(PMIC, "system-power-controller", "vendor 6.1 不认，等于没注册")),
+    ("(2h) PMIC = RK806 单体（SPI attach）：出厂形态对齐（关机走 pmic-power-off pinctrl，"
+     "板上 DTB 无 system-power-controller 属性；不得误加主线裸名）", [
+        ("rk806 无主线裸名 system-power-controller（误加不会被 vendor 6.1 识别）",
+         r_not_has(PMIC, "system-power-controller", "A588 出厂 DTB 无此属性")),
     ]),
 ]
 
@@ -369,14 +369,15 @@ def synth_tree():
         G0: {"status": _s("okay"), "phy-mode": _s("rgmii-rxid"),
              "clock_in_out": _s("output"), "tx_delay": _p32(0x43),
              "phandle": _p32(0x01)},
-        PHY0: {"status": _s("okay"), "reg": _p32(1)},
+        PHY0: {"reg": _p32(1)},
         PCIE_RTL8111: {"status": _s("okay"),
                        "reset-gpios": _p32(0x02, 2, 0)},
         PCIE_MINIPCIE: {"status": _s("okay"),
-                        "reset-gpios": _p32(0x03, 0x0B, 0),
+                        "reset-gpios": _p32(0x03, 12, 0),
                         "rockchip,skip-scan-in-resume": b""},
         GPIO4: {"phandle": _p32(0x02)},
         GPIO1: {"phandle": _p32(0x03)},
+        "/pinctrl": {},
         EMMC: {"status": _s("okay"), "bus-width": _p32(8),
                "mmc-hs400-enhanced-strobe": b""},
         TF: {"status": _s("okay"), "no-sdio": b""},
@@ -385,10 +386,10 @@ def synth_tree():
         "/hdmi@fdea0000": {"status": _s("okay")},
         HDMIRX: {"status": _s("okay")},
         "/usbdrd3_0": {"status": _s("okay")},
-        "/usb@fc000000": {"status": _s("okay"), "dr_mode": _s("otg")},
+        "/usbdrd3_0/usb@fc000000": {"status": _s("okay"), "dr_mode": _s("otg")},
         "/usbhost3_0": {"status": _s("okay")},
-        "/usb@fcd00000": {"status": _s("okay")},
-        PMIC: {"rockchip,system-power-controller": b""},
+        "/usbhost3_0/usb@fcd00000": {"status": _s("okay")},
+        PMIC: {},
     }
     for p in USB2_NODES:
         t[p] = {"status": _s("okay")}
@@ -423,7 +424,7 @@ def selftest():
         ("phy-mode rgmii-rxid→rgmii", [(pic(G0, "phy-mode"), b"rgmii\x00\x00\x00")]),
         ("SATA0 okay→disab", [(pic(SATA0, "status"), b"disab")]),
         ("mpp-srv okay→disab", [(pic("/mpp-srv", "status"), b"disab")]),
-        ("pmic 关机句柄删除", None),  # 特例：整属性删除，从树里去掉后重编
+        ("rk806 误加裸名 system-power-controller", None),  # 特例：整属性新增，从树里构造
         ("pcie2x1l1 引脚 PA2→PA3", [(pic(PCIE_RTL8111, "reset-gpios") + 4, _p32(3))]),
         ("hdmirx okay→disab", [(pic(HDMIRX, "status"), b"disab")]),
         ("usbhost3_0 okay→disab", [(pic("/usbhost3_0", "status"), b"disab")]),
@@ -432,7 +433,7 @@ def selftest():
         dst = os.path.join(tmp, "neg%d.dtb" % i)
         if patches is None:
             tr = synth_tree()
-            del tr[PMIC]["rockchip,system-power-controller"]
+            tr[PMIC]["system-power-controller"] = b""
             open(dst, "wb").write(build_dtb(tr))
         else:
             d = bytearray(open(pos, "rb").read())
@@ -486,7 +487,7 @@ def main(argv):
         print("!! DTB 自证失败 %d/%d 条" % (len(fails), len(RULES)), file=sys.stderr)
         return 1
     print("    ✅ DTB 自证通过（%d/%d）：SoC IP 块 / 存储 / gmac0 时序 / 双 PCIe / "
-          "USB 全家 / HDMI·HDMI-IN / RK806 关机句柄" % (len(RULES), len(RULES)))
+          "USB 全家 / HDMI·HDMI-IN / RK806 出厂形态" % (len(RULES), len(RULES)))
     return 0
 
 
