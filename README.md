@@ -53,8 +53,8 @@ GG/
 | eth0 | gmac0@fe1b0000，RTL8211F，`rgmii-rxid` + `tx_delay=0x43`；PHY 节点 `eee-broken-1000t`（关 1000T EEE，见第三节） | 权威件 DTS（定昌出厂实测值）+ 本仓主动加固 |
 | eth1 | **RTL8111**，挂在 `pcie2x1l1@fe180000`（域3，bus 0x31） | 权威件 `&pcie2x1l1` + `rtl8111_isolate` pinctrl |
 | SATA | **仅 1 路** `sata0@fe210000` | 出厂 DTB（fe220000/fe230000 均 disabled） |
-| USB | USB2 host ×2 组 + USB3.0 外置座子（usbhost_dwc3_0@fcd00000）+ Type-C 口（`dr_mode=host` + `extcon=<&u2phy0>`，全树无 fusb302） | 出厂 BSP dtsi |
-| 显示 | HDMI0+HDMI1+DP0/DP1；**HDMI-IN**（hdmirx@fdee0000，预留 256MB CMA） | 定昌 BSP + 出厂 DTB |
+| USB | **5 个 Host（4× 2.0mm-4P 排针座 + 1× 外置 USB3.0 A 座）+ 1× USB OTG 调试口**（`dr_mode=host` + `extcon=<&u2phy0>`，全树无 fusb302；**板上无 Type-C**，官网参数页全文无此字样） | 定昌官网参数页 + 出厂 BSP dtsi |
+| 显示 | **HDMI OUT ×2（8K）+ DP0/DP1 + HDMI-IN（4K）**均已使能；**LVDS×1 / eDP×2 / MIPI DSI×1 硬件有接口，但原厂 DTS 全 disabled**（见第六节 TODO-10） | 定昌官网参数页 + 出厂 DTB |
 | PMIC | RK806 单体，SPI2 attach（`/spi@feb20000/rk806single@0`） | 内核树 rk806-single.dtsi + 出厂 DTB |
 | RTC / 音频 | hym8563 / es8388 | 权威件 |
 | WiFi | **板载 BCM 系 SDIO 模组**（mmc@fe2d0000；出厂 `status="disabled"` 且无 `&sdio` 节点 ⇒ 出厂状态不可用，本仓 bring-up）。`wifi_chip_type` 逐字节保留 BSP 原串 `ap6275p` | 定昌 BSP + 出厂 DTB（`/pinctrl/sdio/sdiom1-pins` 已编进树）+ (2e+) 判据 |
@@ -187,6 +187,7 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 | 7 | **HDMI-IN 采集栈**：v1 只保证节点使能，rkisp/rkcif 采集链路未调 | v4l2-ctl 实测 | v2 里程碑 |
 | 8 | **SYS LED**：`work_led` = GPIO3_B7 / ACTIVE_HIGH / heartbeat | 上电后板上 SYS 灯应呈心跳式闪烁；`cat /sys/class/leds/work/trigger` 应为 `[heartbeat]`；`ls /sys/class/leds/` | (2i) 判据 4 条 |
 | 9 | **风扇**：接口无 GPIO 使能（出厂 DTS 无 fan 节点） | 插 5V 风扇应上电即转、无法软件调速；若实测不转 ⇒ 接口本身需查硬件，与 DTS 无关 | 判据 (2j) 反向断言 |
+| 10 | **屏与摄像头接口未使能**：官网参数页列了 LVDS×1(1080P)/eDP×2(4K)/MIPI DSI×1(4K)/双 MIPI 摄像头（可转 8 路 AHD），但原厂 DTS 里 `dsi`/`edp`/`rgb`/`rkisp`/`rkcif`/`mipi*-csi2` **全是 disabled** | 要用得从 RK3588 EVB 参考 DTS 搬屏参与 sensor 配置，改完重跑三道门；背光 `pwm14` 与 `vcc3v3-lcd0-n` 已就绪 | v2 里程碑 |
 
 ## 七、与上游的同步口径
 
@@ -323,7 +324,7 @@ DTB**，所以「本仓与出厂一致」的成立范围必须写清楚。采用
 | `vcc-3v8-4g` / `vcc5v0-host` 两条 GPIO 轨存在 | 同上三份一致；引脚与规格书 4G/USB 供电相符 | 部分 | 4G 模组或 USB Host 口不上电 |
 | `rng` okay / `vepu` disabled | 基线单方 | **是** | TRNG 退化到软件熵池（不影响启动） |
 | `aliases` mmc0/mmc1/mmc2 序号 | 基线单方（mmc2 由内核树 `rk3588-linux.dtsi` 提供） | **是** | 有 udev/by-path 兜底 |
-| `dwc3_0` = host + `extcon`、无 fusb302 | 基线单方 | **是** | Type-C 角色切换行为不同 |
+| `dwc3_0` = host + `extcon`、无 fusb302 | 基线单方 + 官网「USB OTG 接口」 | **是** | OTG 口按 host 用；板上无 Type-C，不存在角色翻转需求 |
 
 最坏后果是**功能缺失，不是硬件损坏**。这也是当前取"跟随 BSP 源码件"而不是
 "按 EVB7 补齐"的理由：后者会让同一个 GPIO 被两个消费者争用（LED 翻转 USB 供电），

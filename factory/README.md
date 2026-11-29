@@ -26,7 +26,7 @@
 | SYS LED | `&gpio4 RK_PB0` / `timer` / ACTIVE_LOW | **`&gpio3 RK_PB7` / `heartbeat`** / ACTIVE_HIGH（在 dtsi 的 `leds` 节点） | GPIO4_B0 在本版是 `vcc5v0-host` 使能脚，同脚复用会让 USB 5V 随 LED 翻转 |
 | `vcc-3v8-4g`（4G 模组 3.8V） | 节点不存在 | **存在**（GPIO3_B4 使能，boot-on + always-on） | 不建＝mini-PCIe 位 4G 模组不上电 |
 | `vcc5v0-host`（USB 5V） | 节点不存在 | **存在**（GPIO4_B0 使能） | 不建＝4 个 USB Host 口无 5V |
-| Type-C `fusb302@22` | 有（i2c6，含 usb-c-connector、DP altmode） | **没有**——原厂整棵树无此芯片 | 保留＝i2c6 上 probe 一个不存在的器件，超时并拖慢启动 |
+| Type-C `fusb302@22`（第三方版） | 第三方适配版有（i2c6，含 usb-c-connector、DP altmode） | **没有**——原厂整棵树无此芯片，且**板上并没有 Type-C 口**（官网参数只有 USB OTG 调试口） | 保留＝i2c6 上 probe 一个不存在的器件，超时并拖慢启动 |
 | `usbdrd_dwc3_0` | `dr_mode = "otg"` + role-switch | **`dr_mode = "host"` + `extcon = <&u2phy0>`** | OTG 口原厂按 host 用，靠 u2phy 做角色检测 |
 | `hdptxphy_hdmi0/1` | 写作 `&hdptxphy0/1`（PCIe/SATA 模式） | **`&hdptxphy_hdmi0/1` 均 okay**（HDMI 模式） | PHY 归 HDMI；SATA0 走 `combphy0_ps`，两者不冲突 |
 | `rng`（TRNG） | 删除 | **okay** | 原厂使能，删除会让 `hw_random` 退化到软件熵池 |

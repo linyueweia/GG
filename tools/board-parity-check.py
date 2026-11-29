@@ -452,8 +452,8 @@ GROUPS = [
     ]),
     ("(2f) USB 全家：USB2 host ×2 组 + USB3 drd/host glue", [
         ("usbdrd3_0 glue okay", r_status("/usbdrd3_0")),
-        ("usbdrd_dwc3_0 okay（Type-C OTG）", r_status("/usbdrd3_0/usb@fc000000")),
-        ("usbdrd_dwc3_0 dr_mode=host（Type-C 口出厂按 host 用，角色靠 u2phy0 检测）",
+        ("usbdrd_dwc3_0 okay（USB OTG 调试口，非 Type-C）", r_status("/usbdrd3_0/usb@fc000000")),
+        ("usbdrd_dwc3_0 dr_mode=host（OTG 口出厂按 host 用，角色靠 u2phy0 检测）",
          r_str("/usbdrd3_0/usb@fc000000", "dr_mode", "host")),
         ("usbdrd_dwc3_0 带 extcon（接 u2phy0，出厂原值；去掉则角色不再跟随 PHY）",
          r_has("/usbdrd3_0/usb@fc000000", "extcon",
