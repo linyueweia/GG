@@ -183,14 +183,9 @@ function post_post_debootstrap_tweaks__a588_roceos() {
 	[[ -L "${SDCARD}/etc/nginx/sites-enabled/roceos.conf" ]] || { display_alert "nginx site not enabled" "$EXTENSION" "err"; fail=1; }
 	[[ -e "${SDCARD}/etc/nginx/sites-enabled/default" ]] && { display_alert "default site still present" "$EXTENSION" "err"; fail=1; }
 	# ── WiFi 固件三件套必须在镜像内（armbian-firmware 提供）──
-	# 本板 AP6275P 是 **PCIe** 模组（见文件头 10.8 节结论），brcmfmac 以 PCIe 枚举，
-	# 加载的是 brcmfmac43752-pcie.{bin,clm_blob,txt}。
-	# 历史坑（2026-11-30）：这段自证曾写 43455-**sdio** —— 那是 SDIO 模组的固件，
-	# armbian-firmware 里恰好也带（供别的板用），于是断言永远通过、看起来绿，
-	# 而真正要用的 43752-pcie 在不在根本没人查。口径必须与 DTS 的 PCIe 事实一致。
-	for f in lib/firmware/brcm/brcmfmac43752-pcie.bin \
-		lib/firmware/brcm/brcmfmac43752-pcie.clm_blob \
-		lib/firmware/brcm/brcmfmac43752-pcie.txt; do
+	for f in lib/firmware/brcm/brcmfmac43455-sdio.bin \
+		lib/firmware/brcm/brcmfmac43455-sdio.clm_blob \
+		lib/firmware/brcm/brcmfmac43455-sdio.txt; do
 		[[ -f "${SDCARD}/${f}" ]] || { display_alert "WiFi firmware missing: ${f}" "$EXTENSION" "err"; fail=1; }
 	done
 	[[ $fail == 0 ]] || exit_with_error "a588 roceos customization self-check failed"

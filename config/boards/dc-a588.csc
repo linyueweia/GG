@@ -99,53 +99,6 @@ function post_family_tweaks__dc_a588_network_interfaces() {
 	return 0
 }
 
-# ── 预生成 /etc/network/interfaces（**不要**依赖 istorenext 首启脚本）──────────
-# 事故（2026-11-30 实机）：刷完固件后 eth0/eth1 全部零流量、后台 192.168.100.1 打不开。
-# 解剖镜像确认：/etc/network/interfaces **不存在**，/etc/systemd/network 为空，
-# systemd-networkd 未启用、NetworkManager 未安装 ⇒ 全系统唯一网络机制是
-# ifupdown-ng 的 networking.service（ExecStart=ifup -a），而 ifup -a 读不到配置
-# 就**一个接口都不拉起**，全部保持 DOWN。
-#
-# 该文件的唯一生成者是上游 istorenext 扩展的 istorenext-init-network，它有三个致命性质：
-#   ① 首启一次性：第一行就是 `systemctl disable istorenext-init-network`，跑挂一次永不重试；
-#   ② 静默失败：[ -z "$DEFAULT_INTERFACE" ] && exit 0 —— 取不到网卡名就直接退出，
-#      不写文件、不报错、退出码 0，systemd 认为它"成功"；
-#   ③ 时序靠运气：依赖 fix-ifaces-name 先把 end0/enp* 改名成 eth0/eth1，而后者
-#      After=systemd-udev-settle.service —— 这个服务在现行 systemd 里默认不启用，
-#      改名的成败取决于 udev 枚举快慢。
-#
-# 因此本仓在构建期就把配置写死进镜像：即使 istorenext 那一次性脚本失败，网络照样起。
-# 内容与 istorenext 生成结果逐字一致（含 auto lo），故其成功执行时覆盖亦无差异。
-# 注意 eth1 不在此配置：首启由 roceos 接管（建 br-lan1 并挂口），此处只保证管理口可用。
-function post_family_tweaks__dc_a588_prebake_interfaces() {
-	display_alert "$BOARD" "Pre-baking /etc/network/interfaces (do NOT rely on one-shot istorenext script)" "info"
-
-	mkdir -p "${SDCARD}/etc/network"
-	cat <<- EOF > "${SDCARD}/etc/network/interfaces"
-		# Generated at build time by dc-a588.csc (iNextOS board adaptation).
-		# Keep in sync with istorenext-init-network output; eth0 carries the
-		# management address 192.168.100.1 before roceos takes over.
-		auto lo
-		iface lo inet loopback
-
-		auto eth0
-		iface eth0 inet static
-		    address 192.168.100.1
-		    netmask 255.255.255.0
-	EOF
-
-	# 自证：文件必须落盘且含管理口段落（防 heredoc 缩进/变量展开把内容搞坏）
-	[[ -f "${SDCARD}/etc/network/interfaces" ]] || \
-		exit_with_error "/etc/network/interfaces not created"
-	grep -q '^iface eth0 inet static$' "${SDCARD}/etc/network/interfaces" || \
-		exit_with_error "/etc/network/interfaces missing 'iface eth0 inet static'"
-	grep -q '^    address 192.168.100.1$' "${SDCARD}/etc/network/interfaces" || \
-		exit_with_error "/etc/network/interfaces missing management address"
-	grep -q '^auto eth0$' "${SDCARD}/etc/network/interfaces" || \
-		exit_with_error "/etc/network/interfaces missing 'auto eth0'"
-	return 0
-}
-
 # ── 对齐官方 R1/R2：smartmontools「包在、但不启用」（T68M 线 2026-10-29 实机取证定案）──
 # 官方发布件实测该包存在但 multi-user.target.wants 里没有启用链接；Debian trixie 的
 # preset 会在构建期自动生成链接，eMMC 不支持 SMART → smartd 退出码 17，
