@@ -1,0 +1,23 @@
+DC-A588 (RK3588) 设备树全网搜集结果
+========================================
+
+【rockchip/】—— 主交付：yifengyou/dc-a588-kernel-5.10.110 板级 DTS（5.10 BSP，三套内核中最完整的一份）
+  - rk3588-dc-a588.dts    板级主文件（887 行）
+  - rk3588-dc-a588.dtsi   板级补充头（538 行）
+  - 依赖内核树公共头：rk3588.dtsi / rk3588-rk806-single.dtsi / rk3588-linux.dtsi（在所编译的内核树内）
+
+【reference-ohos/】—— Puiching-Memory/dc-a588-ohos 适配参照
+  - rk3588-evb7-v11-standard.dts  基于 EVB7 模板的板级 overlay
+  - dts-diff-report.txt           我方 dtb 反编译 vs 定昌原厂固件 dtb 的逐节点比对
+  - DTS-ALIGNMENT.md               比对结论与双网口/引脚说明
+
+【双网口真相（重要）】
+  - 第一路：GMAC0 + RTL8211F（RGMII，phy@1，复位 GPIO4_B3）
+  - 第二路：PCIe2x1L1 上的 RTL8111（不是 GMAC1！），复位 GPIO4_A2，隔离脚 GPIO1_PA4
+  - GMAC1 在 DC-A588 上未引出，状态 disabled。
+  所以不要去找 gmac1 节点，第二网口走 pcie2x1l1。
+
+【公开渠道未找到的东西】
+  - 定昌官方完整内核 SDK / 原厂分层 BSP DTS 源码：未公开下载。
+  - 定昌官网、WIKI、产品资料页仅提供固件、屏参、工具、API、Demo，不放内核源码。
+  - 网传各仓库 DTS 均为社区从原厂固件 dtb 反编译、或从定昌早期 BSP 提取后移植。

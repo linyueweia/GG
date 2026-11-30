@@ -246,6 +246,28 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 
 完整坐标、下载方式、SHA-256、复现命令：`factory/SOURCE.md`。
 
+**独立交叉验证（2026-11-30 补）**：业主另提供一份全网搜集件
+`a588-dts-full-survey.zip`，其 `rockchip/` 下两份 DTS 与本仓 `factory/` 基线
+`cmp` **逐字节相同**（`dts` SHA `4b6fcd9f…e20ae1`、`dtsi` SHA `ff68833e…7ddb3d`），
+且标注来自 `yifengyou/dc-a588-kernel-5.10.110` —— 与 6.1.115 是**两条独立内核分支**，
+所持板级 DTS 却一致，等于把 10.1 表格第②条从"仓库自述"升级为"跨分支实测"。
+材料留档在 `factory/ohos-crosscheck/`（`COLLECTION-NOTES.txt` 为搜集件原说明）。
+
+同一搜集件里的 `reference-ohos/` 是**另一条独立技术路线**（Puiching-Memory 的
+OHOS 适配）拿其构建 dtb 与厂商固件 dtb 反编译做的逐节点比对，四条结论中三条
+与我们的判断互相印证、一条明确排除：
+
+| OHOS 路线独立比对 | 与我们的结论 |
+|---|---|
+| 19 项共有 GPIO 属性（含 `pcie@fe170000` reset=`GPIO1_B4`、`pcie@fe180000` reset=`GPIO4_A2`、`leds/work`=`GPIO3_B7`）**逐项一致** | 印证 WiFi/RTL8111 复位脚、SYS LED 脚位；不是单一仓库的自证 |
+| `/sdio-pwrseq`（`GPIO0_C4`）被标为"SDIO 已禁用，属残留" | 印证 10.8 撤回 `&sdio` 的判断 |
+| "第二网口是 PCIe2x1L1 上的 RTL8111，不是 GMAC1；GMAC1 未引出、disabled" | 印证全仓无 `gmac1`、eth1 走 pcie2x1l1 |
+| 厂商侧 `/fan-regulator`（`GPIO4_A5`）—— OHOS 比对对象是 EVB7 模板 | **不采信**：规格书 V04 的 DC-A588 风扇只有 5V/GND，属参考板残留（见 10.6） |
+
+注意这份搜集件的说明也写明：定昌官网从未公开完整内核 SDK，网传 DTS 均为从出厂
+dtb 反编译或早期 BSP 提取移植 —— 所以它**不构成"原厂签名源码"证据**，只是
+"多方收敛到同一份事实"的旁证；基线"设计版真值、非 flash 实件"的证据上限不变。
+
 ### 10.2 两次翻车史（这条比结论更值钱）
 
 | 轮次 | 当时认定的「出厂真值」 | 因此做错的改动 | 怎么发现的 |
