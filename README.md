@@ -225,8 +225,9 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 | 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；77 条判据正向断言 + 原厂审计白名单注明依据 |
 | DTS 基线三次翻车，白跑三轮构建（2026-11-29） | ① 先把 EVB7 公版 DTB 当出厂真值（`model` 都不是本板）；② 换成第三方适配版的孤立 DTS 片段，它把 LED 覆写成 GPIO4_B0、删了 4G/USB 电源轨、还塞了板上没有的 fusb302；③ 最终以定昌 BSP 内核树为准 | 三轮全部推翻重写；`pin-map-audit.py` 逐脚对照 + 正反断言 + `reverify-factory.py` 挡"自己验自己"；详见第十节 |
 | dtb 快验报 350 条硬红，本地同命令 0 条（run 46271662688） | 快验那条手写 `dtc` 漏了 `-@`，丢 348 个 `/pinctrl/*` 组；此前对照件是 EVB7 也缺组，两边对等所以一直没暴露 | 快验 `dtc` 补 `-@`；审计工具加"节点数骤降"体检；详见 10.5 |
+| **刷完固件进不了系统**：HDMI 停在 `(initramfs)` 急救 shell、两个网口零流量、`192.168.100.1` 打不开、串口到 `Starting kernel ...` 后一字不差全静默（2026-11-30 实机，屏幕取证） | ① 原厂 DTS `/chosen/bootargs` 硬编码 `root=PARTUUID=614e0000-0000`（RK Android SDK 占位值）。U-Boot 的 fdt fixup **只在 `/chosen` 没有 bootargs 时**才写入环境变量值，于是 boot.scr 拼好的 `root=UUID=<根分区>` 被整行盖掉 → 内核拿占位 PARTUUID 挂根 → `ALERT! PARTUUID=614e0000-0000 does not exist. Dropping to a shell!` → 系统**从未进入 systemd**（所以网络/后台/网口全是死的，不是网络配置问题）。② `fiq-debugger` 仍 `okay` 且内核 `CONFIG_FIQ_DEBUGGER=y` ⇒ 它独占 uart2 注册成 `ttyFIQ0`，`console=ttyS2,1500000` 静默失效 ⇒ 内核接手的日志一个字都到不了串口 | 删 `/chosen/bootargs`，改 `stdout-path = "/serial@feb50000:1500000n8"`（主线 rk3588-evb 同款）；`fiq-debugger` 置 `disabled`；新增 CI 门禁「`/chosen` 无 bootargs + stdout-path 在位 + fiq-debugger=disabled」；原厂审计白名单逐条登记依据（10.10） |
 
-> 维护原则：这七条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
+> 维护原则：这八条都是"看起来绿、其实没验证"或"必挂但只在第二轮出现"的坑，
 > 改动 CI 编排时逐条对照；判据与口径只改 `tools/` 下的脚本，工作流文件不复制字面量。
 
 ## 十、DTS 基线溯源与全量对齐（2026-11-29 第三次定案；改 DTS 前必读）
@@ -509,3 +510,31 @@ mmc0/1/2 序号——**五个真件（含 ztl 三个机型）逐项与基线相�
 python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb \
     factory/official-fw/05_fnOS_dc-a588.dtb
 ```
+
+### 10.10 两处**有意偏离原厂**（2026-11-30 实机事故倒逼；勿回退）
+
+事故现象（HDMI 屏幕取证）：刷入 r27 后停在 `(initramfs)` 急救 shell ——
+`ALERT! PARTUUID=614e0000-0000 does not exist. Dropping to a shell!`。两个网口零流量、
+后台 `192.168.100.1` 打不开，都是"根没挂上、systemd 从未启动"的下游表现。
+
+| 项 | 原厂（定昌 BSP） | 本仓 | 依据 |
+|---|---|---|---|
+| `/chosen/bootargs` | `earlycon=… console=ttyFIQ0 … root=PARTUUID=614e0000-0000 rw rootwait` | **删除**，改 `stdout-path = "/serial@feb50000:1500000n8"` | `root=PARTUUID=614e0000-0000` 是 RK Android SDK 占位值：Android gpt 里 rootfs 是这个分区 UUID，本镜像却是 MBR + `rootdev=UUID=<每次构建都变>`。U-Boot 的 fdt fixup **只在 `/chosen` 无 bootargs 时**才写环境变量值，因此这行会**永久盖掉** boot.scr 的 `root=`，任何一次构建都必然挂根失败。主线 rk3588-evb 等全部只在 `/chosen` 留 `stdout-path`。 |
+| `/fiq-debugger` | `status = "okay"` | `status = "disabled"` | 内核 `CONFIG_FIQ_DEBUGGER=y`（已从镜像内 `config-6.1.115-vendor-rk35xx` 核实）。该节点使能时独占 `rockchip,serial-id = <2>` 并注册成 `ttyFIQ0`，`ttyS2` 不出现 ⇒ `console=ttyS2,1500000` 静默失效 ⇒ 内核接手后串口零输出（正是本次排查长期"看不见"的原因）。本仓 console 走框架 ttyS2（`&uart2` 已单独 okay 并保留原厂 `uart2m0` 引脚组）；不引导 Android，原厂 FIQ 通道无用。 |
+
+两处差异已在 `tools/factory-parity-audit.py` 的 `WHITELIST` / `PROP_WHITELIST` 逐条登记理由
+（原厂审计仍是"硬红 0"），并由 CI 新增门禁 `控制台/挂根门禁` 机器守住：
+`/chosen` 不得有 `bootargs`、`stdout-path` 必须在位、`fiq-debugger` 必须 `disabled`。三条任一
+不满足直接拒绝出包。
+
+**现场复核**（改坏了会立刻看见）：进系统后
+
+```bash
+cat /proc/cmdline      # root= 必须是 UUID=<根分区>，不能是 PARTUUID=614e0000-0000
+dmesg | grep -i "ttyS2\|fiq"   # 应见 ttyS2 注册，且无 ttyFIQ0 抢占
+```
+
+> 串口调试提示：`armbianEnv.txt` 里 `verbosity=1` ⇒ bootargs 的 `loglevel=1`，只放行
+> `KERN_EMERG`，正常启动的 INFO 日志会被压掉。想在串口上看完整内核日志，把 SD 卡
+> FAT 分区上的 `armbianEnv.txt` 改成 `verbosity=7`（Windows 直接可编辑，免重刷）。
+

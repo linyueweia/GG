@@ -20,8 +20,23 @@
 		mmc1 = &sdmmc;
 	};
 
+	/* 本仓不再写 bootargs —— 这是 2026-11-30 实机事故的根因，务必保留此注释。
+	 *
+	 * 原厂 Android BSP 在这里硬编码：
+	 *   bootargs = "earlycon=... console=ttyFIQ0 ... root=PARTUUID=614e0000-0000 rw rootwait";
+	 * 其中 root=PARTUUID=614e0000-0000 是 RK SDK 的**占位值**（Android gpt 才有的分区号）。
+	 *
+	 * 后果（实机取证）：U-Boot 的 /chosen fixup 只在节点**没有** bootargs 时才写入
+	 * 环境变量里的 bootargs（否则原样保留），所以 Armbian boot.scr 拼好的
+	 * "root=UUID=<根分区UUID>" 被这行彻底盖掉 → 内核拿占位 PARTUUID 找根 →
+	 * initramfs 报 "ALERT! PARTUUID=614e0000-0000 does not exist. Dropping to a shell!"
+	 * → 系统从未进入 systemd → 网口零流量、192.168.100.1 后台打不开、串口无输出。
+	 *
+	 * 主线做法（rk3588-evb 等全部如此）：/chosen 只留 stdout-path，bootargs 交给
+	 * 引导器按介质现场生成 —— 根分区 UUID 每次构建都会变，绝不能写死在 DTB 里。
+	 */
 	chosen {
-		bootargs = "earlycon=uart8250,mmio32,0xfeb50000 console=ttyFIQ0 irqchip.gicv3_pseudo_nmi=0 root=PARTUUID=614e0000-0000 rw rootwait";
+		stdout-path = "/serial@feb50000:1500000n8";
 	};
 
 	fiq_debugger: fiq-debugger {
@@ -34,7 +49,13 @@
 		interrupts = <GIC_SPI 423 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&uart2m0_xfer>;
-		status = "okay";
+		/* 必须关闭：本仓的 console 是框架的 ttyS2（armbianEnv 里 console=both →
+		 * console=ttyS2,1500000 console=tty1）。若 fiq-debugger 使能，内核
+		 * CONFIG_FIQ_DEBUGGER=y 时它会独占 uart2 并注册成 ttyFIQ0，ttyS2 根本
+		 * 不出现 ⇒ console=ttyS2 静默失效 ⇒ 串口在内核接手后一个字都没有
+		 * （2026-11-30 实机现象），任何启动问题都无从定位。
+		 * 下文 &uart2 已单独 okay 并保留原厂 uart2m0 引脚组。 */
+		status = "disabled";
 	};
 
 	/* If hdmirx node is disabled, delete the reserved-memory node here. */

@@ -55,10 +55,24 @@ WHITELIST = {
     "/serial@febb0000":
         "本仓增强 ③：蓝牙的 UART 主机侧（uart8/ttyS8）。规格书对外串口只有 ttyS0/S2/S3/S7，"
         "uart8 不对外；关掉它才能把 GPIO3_A2/A3/A5 从 uart8m1 复用里释放出来。",
+    "/fiq-debugger":
+        "2026-11-30 实机事故：内核 CONFIG_FIQ_DEBUGGER=y，该节点使能时会独占 uart2 并注册成"
+        "ttyFIQ0，使 Armbian 的 console=ttyS2 静默失效、串口在内核接手后零输出。本仓 console"
+        "走框架 ttyS2（见 &uart2），故必须关闭。不引导 Android，原厂 FIQ 通道无用。",
 }
 
 # 属性级白名单：原厂使能节点里允许不同的具体属性（path, prop）→ 理由
 PROP_WHITELIST = {
+    # 2026-11-30 实机事故（系统进不了 systemd、后台不可达）：原厂 /chosen/bootargs 里
+    # 硬编码 root=PARTUUID=614e0000-0000（RK Android SDK 占位值）。U-Boot 只在 /chosen
+    # **没有** bootargs 时才注入环境变量值，于是 Armbian boot.scr 的 root=UUID=<根分区>
+    # 被盖掉 ⇒ initramfs 挂不到根 ⇒ 落到急救 shell。根分区 UUID 每次构建都变，不能写死。
+    ("/chosen", "bootargs"):
+        "本仓删除：由引导器按介质现场生成 bootargs（主线 rk3588-evb 同款）。"
+        "写死的 root=PARTUUID=614e0000-0000 会盖掉 boot.scr 的 root=UUID=，导致挂根失败。",
+    ("/chosen", "stdout-path"):
+        "本仓新增：指向 uart2 @1500000，替代原厂 bootargs 里的 console=ttyFIQ0"
+        "（fiq-debugger 已关闭，控制台改走 ttyS2）。",
     ("/ethernet@fe1b0000/mdio/phy@1", "eee-broken-1000t"):
         "本仓增强 ③：主动关闭 1000T 的 EEE。基线无此属性，而 vendor 6.1 的 stmmac 恒以 "
         "rx_clk_runs_in_lpi=0 调 phy_init_eee ⇒ clk_stop_enable=1 ⇒ LPI 期间停 xMII RX "

@@ -286,6 +286,32 @@ jobs:
           set -e
           python3 a588/tools/board-parity-check.py /tmp/rk3588-dc-a588.dtb
 
+      - name: 控制台/挂根门禁（2026-11-30 实机事故：刷完进不去系统、串口全哑）
+        # 事故链条（两次实机取证）：
+        #   ① 原厂 /chosen/bootargs 硬编码 root=PARTUUID=614e0000-0000（RK Android 占位值）。
+        #      U-Boot 的 fdt fixup **只在 /chosen 没有 bootargs 时**才写入环境变量值，
+        #      于是 boot.scr 拼好的 root=UUID=<根分区> 被盖掉 → initramfs 报
+        #      "ALERT! PARTUUID=614e0000-0000 does not exist" → 落急救 shell →
+        #      系统从未进 systemd → 网口零流量、后台打不开。
+        #   ② fiq-debugger 未关闭 + 内核 CONFIG_FIQ_DEBUGGER=y ⇒ 它独占 uart2 注册成
+        #      ttyFIQ0，console=ttyS2 静默失效 ⇒ 内核接手后串口一个字都没有。
+        # 两条都必须由机器守住，否则下次动 DTS 会原样复发。
+        run: |
+          set -e
+          DT=/tmp/rk3588-dc-a588.dtb
+          if fdtget -p "$DT" /chosen bootargs >/dev/null 2>&1; then
+            echo "!! /chosen/bootargs 又出现了 —— 会盖掉 boot.scr 的 root=UUID=，禁止出包"
+            fdtget -p "$DT" /chosen bootargs
+            exit 1
+          fi
+          echo "✅ /chosen 无 bootargs（交给引导器按介质生成）"
+          SP=$(fdtget -p "$DT" /chosen stdout-path)
+          echo "✅ stdout-path = $SP"
+          FIQ=$(fdtget -p "$DT" /fiq-debugger status)
+          [ "$FIQ" = "disabled" ] || {
+            echo "!! fiq-debugger = \"$FIQ\" —— 会独占 uart2，使 console=ttyS2 失效"; exit 1; }
+          echo "✅ fiq-debugger = disabled（uart2 留给 ttyS2）"
+
       - name: 出厂权威件指纹校验（防误替换；换真值必须同步改 SHA256SUMS）
         run: |
           set -e
