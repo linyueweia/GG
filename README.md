@@ -509,3 +509,45 @@ mmc0/1/2 序号——**五个真件（含 ztl 三个机型）逐项与基线相�
 python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb \
     factory/official-fw/05_fnOS_dc-a588.dtb
 ```
+
+### 10.10 首启网络全灭事故（2026-11-30 实机；改 csc 网络段前必读）
+
+**现象**：r27 固件刷入真机后，串口 `Starting kernel ...` 之后全静默（`console=tty1`，
+正常），但两个网口**均零流量**（电脑侧 6 秒收字节增量 = 0）、后台 `192.168.100.1`
+打不开。网口 PHY 仍报 1Gbps Up（RTL8111 有独立硬件自协商，无驱动也 link）。
+
+**解剖镜像（r29）得到的硬事实**：
+
+| 检查 | 结果 |
+|---|---|
+| `/etc/network/interfaces` | **不存在** |
+| `/etc/systemd/network/` | **空** |
+| `systemd-networkd.service` | 存在但**未 enable** |
+| NetworkManager | **未安装**（仅空 `conf.d`） |
+| 唯一网络机制 | `ifupdown-ng` → `networking.service` → `ifup -a` |
+
+⇒ `ifup -a` 无配置可读 ⇒ **一个接口都不 up**，全部保持 DOWN ⇒ 零流量。
+
+**根因链**：`NETWORKING_STACK="none"` 让框架不生成该文件；唯一生成者是上游
+`istorenext-init-network`，它有三个致命性质：
+
+1. **首启一次性**：第一行 `systemctl disable istorenext-init-network`，跑挂一次永不重试；
+2. **静默失败**：`[ -z "${DEFAULT_INTERFACE}" ] && exit 0` —— 取不到网卡名就退出，
+   不写文件、不报错、**退出码 0**，systemd 记为成功；
+3. **时序靠运气**：依赖 `fix-ifaces-name` 先把 `end0/enp*` 改成 `eth0/eth1`，而后者
+   `After=systemd-udev-settle.service` —— 该服务在现行 systemd 默认**不启用**，
+   改名成败取决于 udev 枚举快慢。
+
+**修复**（`dc-a588.csc` → `post_family_tweaks__dc_a588_prebake_interfaces`）：
+**构建期直接把 `/etc/network/interfaces` 写进镜像**，内容与 istorenext 生成结果逐字
+一致（含 `auto lo`），故其成功执行时覆盖亦无差异；它失败时网络照样起。
+**不依赖任何运行时脚本。**
+
+**顺带修正的陈旧口径**：`extensions/a588-roceos.sh` 的 WiFi 自证曾断言
+`brcmfmac43455-**sdio**.*`（SDIO 模组固件，armbian-firmware 里恰好也有 ⇒ 断言永远
+通过），而本板是 **PCIe** 的 AP6275P，实需 `brcmfmac43752-**pcie**.*`（镜像内三件套
+已核实存在）。已改为后者。
+
+**遗留**：`eth1` 不写进预生成配置 —— 首启由 roceos 接管（建 `br-lan1` 挂口）。
+因此**首启阶段插 eth1 拿不到管理地址是设计如此**，管理口只认 `eth0`。
+若实机要改，须同时改 `/root/.default-network` 与本节。
