@@ -122,3 +122,14 @@ python3 tools/factory-parity-audit.py --baseline factory/rk3588-dc-a588.dtb \
 它不依赖 `factory/` 基线，直接拿规格书引脚表对 DTB 求值，因此能独立发现
 「基线本身就错」这类问题 —— 例如 `GPIO3_A0` 被 `sdiom1_pins`（WiFi SDIO）占用，
 而规格书把它列为 GPIO 排针 IO1。这种冲突在「本仓 vs 基线」的比对里永远看不到。
+
+## 八、官方固件真件（2026-11-30；第四节的证据边界就此关闭）
+
+业主解析 5 个官方整机固件得 637 对 dtb/dts（`github.com/linyueweia/GG-DTB`），
+A588 相关真件入库 `official-fw/`。其中 `05_fnOS_dc-a588.dtb` 与本仓基线**同名
+同 model 同源码**（fnOS 2026-09 整机镜像 BOOT 分区），全树审计 96% 一致，
+差异三类（fnOS 删 4G/SD 供电轨、关 rng/dmc/dfi、公共树演进）见 README §10.9。
+
+**第四节"它是设计版真值、不是 flash 里那一份"的上限就此解除**：
+官方运行时真件证实了基线的全部关键外设判据。第四节保留原文以存照，
+但按本节结论执行。

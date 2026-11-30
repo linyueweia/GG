@@ -473,3 +473,39 @@ cat /sys/firmware/fdt > /tmp/factory.dtb
 
 **如果实机证明我错了**（`lspci` 看不到 Broadcom、`dmesg` 无 `brcmfmac43752-pcie`、也没有 wlan0）：
 把 `&sdio` + `sdio_pwrseq` 段恢复，**同时**保留蓝牙关闭（两者抢同一组脚，不能共存）。
+
+### 10.9 官方固件真件交叉验证（2026-11-30；GG-DTB 真值库入库）
+
+业主在云电脑上解析 **5 个官方整机固件**（Android 12 / Debian 12 / Ubuntu 22.04-RT /
+Ubuntu 24.04-QT6 / fnOS-Armbian，2025-09 ~ 2026-09），得 **637 对 dtb/dts 真件**
+（`github.com/linyueweia/GG-DTB`，manifest.csv 含逐文件 sha256 与镜像内偏移）。
+与 DC-A588 直接相关的运行时真件已入库 `factory/official-fw/`。
+
+**这是"flash 里那一份"级别的证据**——10.6 所述证据上限（"设计版真值、非 flash
+实件"）就此关闭。结论：
+
+**① 一致（基线判据全部被官方固件证实）**：三个 2x1 PCIe 控制器状态（l0=WiFi okay /
+l1=RTL8111 okay / l2=mini-PCIe lane disabled）、`sdio` disabled、`wifi_chip_type=ap6275p`、
+蓝牙 `uart8+wireless-bluetooth` okay、`can0` okay、watchdog disabled、TF/eMMC/aliases
+mmc0/1/2 序号——**五个真件（含 ztl 三个机型）逐项与基线相同**。WiFi 走 PCIe 的
+判断（10.8）得到官方固件直接佐证。
+
+**② 基线单方保留、fnOS 特意关闭（本仓不动，理由如下）**：
+
+| 差异 | fnOS dc-a588 | 本仓基线 | 处置理由 |
+|---|---|---|---|
+| `vcc-3v8-4g` / `vcc-3v3-sd-s0` / `pinctrl/4g` / sdmmc `vmmc-supply` | 整段删除 | 保留 | fnOS 2026-09 清理了 4G/SD 供电轨；本项目不用 4G，但删除会破坏「基线 887 行零改动」口径，且保留无害（轨无人消费不动作）。**已登记为已知差异** |
+| `rng` / `dmc` / `dfi` | disabled | okay | 其余 4 个固件全部 okay；fnOS 关闭疑为整机省电调优。TRNG/DDR 变频对软路由有益，保留 |
+| `usbdrd3_0` `dr_mode` | `otg`（无 extcon） | `host` + extcon | OTG 口在本项目当 USB3 盘位用，host 固定最稳；ztl 三固件为 otg+extcon |
+
+**③ 公共树版本差异（非板级，忽略）**：fnOS 基于 Armbian 6.1.84 树，自带
+`/chosen`、`/fiq-debugger`、`optee`、`ramoops`、`drm-logo`、usbdp typec 属性等
+公共头演进节点；`minidump`×3 为 Android 专属残留。这类差异 18 条已在
+`factory-parity-audit` 中按类别归档，不进硬红。
+
+**复核命令**：
+
+```bash
+python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb \
+    factory/official-fw/05_fnOS_dc-a588.dtb
+```
