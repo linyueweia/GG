@@ -36,6 +36,16 @@
 	 * 引导器按介质现场生成 —— 根分区 UUID 每次构建都会变，绝不能写死在 DTB 里。
 	 */
 	chosen {
+		/* 必须显式删除：bootargs 不只写在板级 dts，内核公共头 rk3588-linux.dtsi
+		 * （本文件顶部 include）同样带一份，内容更长：
+		 *   "earlycon=… console=ttyFIQ0 … root=PARTUUID=614e0000-0000 rw rootwait
+		 *    rcupdate.rcu_expedited=1 rcu_nocbs=all"
+		 * 只删板级这份、不写 /delete-property/，继承来的会原样留下 ——
+		 * 2026-11-30 run #34 的产物就是这么被门禁拦下的（日志里能看到多出的
+		 * rcupdate/rcu_nocbs 尾巴）。DT 语法里 /delete-property/ 才是"抹掉继承值"，
+		 * 写空字符串没用（那是一个空 bootargs，照样盖掉引导器的 root=）。
+		 */
+		/delete-property/ bootargs;
 		stdout-path = "/serial@feb50000:1500000n8";
 	};
 

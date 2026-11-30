@@ -530,6 +530,20 @@ python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb \
 | `/chosen/bootargs` | `earlycon=… console=ttyFIQ0 … root=PARTUUID=614e0000-0000 rw rootwait` | **删除**，改 `stdout-path = "/serial@feb50000:1500000n8"` | `root=PARTUUID=614e0000-0000` 是 RK Android SDK 占位值：Android gpt 里 rootfs 是这个分区 UUID，本镜像却是 MBR + `rootdev=UUID=<每次构建都变>`。U-Boot 的 fdt fixup **只在 `/chosen` 无 bootargs 时**才写环境变量值，因此这行会**永久盖掉** boot.scr 的 `root=`，任何一次构建都必然挂根失败。主线 rk3588-evb 等全部只在 `/chosen` 留 `stdout-path`。 |
 | `/fiq-debugger` | `status = "okay"` | `status = "disabled"` | 内核 `CONFIG_FIQ_DEBUGGER=y`（已从镜像内 `config-6.1.115-vendor-rk35xx` 核实）。该节点使能时独占 `rockchip,serial-id = <2>` 并注册成 `ttyFIQ0`，`ttyS2` 不出现 ⇒ `console=ttyS2,1500000` 静默失效 ⇒ 内核接手后串口零输出（正是本次排查长期"看不见"的原因）。本仓 console 走框架 ttyS2（`&uart2` 已单独 okay 并保留原厂 `uart2m0` 引脚组）；不引导 Android，原厂 FIQ 通道无用。 |
 
+**坑（2026-11-30 run #34 踩到）**：`bootargs` 不只写在板级 dts 里 —— 本文件顶部 include 的
+内核公共头 `rk3588-linux.dtsi` 同样带一份，而且更长（尾部多 `rcupdate.rcu_expedited=1
+rcu_nocbs=all`）。只把自己那份删掉，**继承来的一样会留着**，产物 DTB 里仍然是
+`root=PARTUUID=614e0000-0000`（run #34 的产物就是被门禁这么拦下的）。必须写成：
+
+```dts
+chosen {
+	/delete-property/ bootargs;
+	stdout-path = "/serial@feb50000:1500000n8";
+};
+```
+
+写 `bootargs = "";` 没用 —— 那是一个空值的 bootargs 属性，照样会把引导器的 `root=` 盖掉。
+
 两处差异已在 `tools/factory-parity-audit.py` 的 `WHITELIST` / `PROP_WHITELIST` 逐条登记理由
 （原厂审计仍是"硬红 0"），并由 CI 新增门禁 `控制台/挂根门禁` 机器守住：
 `/chosen` 不得有 `bootargs`、`stdout-path` 必须在位、`fiq-debugger` 必须 `disabled`。三条任一
