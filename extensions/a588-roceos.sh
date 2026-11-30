@@ -155,9 +155,13 @@ function post_post_debootstrap_tweaks__a588_roceos() {
 	rm -f "${SDCARD}"/tmp/stub-*.deb
 
 	# ── 消掉 ttyFIQ0 报错 ──────────────────────────────────────
-	# 框架启用了 serial-getty@ttyFIQ0；本板串口控制台走 uart2（fiq debugger 直连），
-	# systemd 的 getty 反复拉起只会刷 "Timed out waiting for device dev-ttyFIQ0.device"。
-	# 建 mask 链接（等价 systemctl mask，不依赖 chroot 里跑 systemd）——不影响 fiq debugger 本体。
+	# 框架默认启用了 serial-getty@ttyFIQ0。本板设备树自 2026-11-30 起把
+	# fiq-debugger 置为 disabled（内核 CONFIG_FIQ_DEBUGGER=y，节点一旦使能就独占
+	# uart2 注册成 ttyFIQ0，使 console=ttyS2 静默失效、内核日志全丢），因此
+	# /dev/ttyFIQ0 不会出现；若 preset 仍拉起该 getty，只会反复刷
+	# "Timed out waiting for device dev-ttyFIQ0.device"。
+	# 建 mask 链接（等价 systemctl mask，不依赖 chroot 里跑 systemd）——
+	# 现在它是防御性的：设备树若被误改回 okay，也只是没有 ttyFIQ0 而已。
 	ln -sf /dev/null "${SDCARD}/etc/systemd/system/serial-getty@ttyFIQ0.service"
 
 	# ── 阶段内自证 ────────────────────────────────────────────

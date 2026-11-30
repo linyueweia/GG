@@ -294,12 +294,12 @@ dtb 反编译或早期 BSP 提取移植 —— 所以它**不构成"原厂签名
 | 维度 | 结果 |
 |---|---|
 | 节点 | 仅原厂 **0**；本仓多 **0** 个实体节点（`/sdio-pwrseq` 已随 SDIO bring-up 一并撤回） |
-| 属性 | 原厂使能节点的属性**逐项一致**；唯一差异 `eee-broken-1000t` 是本仓声明的增强，已在属性白名单登记 |
+| 属性 | 原厂使能节点的属性**逐项一致**；差异只有三条、全部是本仓声明并登记白名单的增强/有意改动：`eee-broken-1000t`（千兆口静默丢包加固）、`/chosen` 的 `bootargs`（删除，交给引导器）与 `stdout-path`（新增，指向 uart2@1500000），后两条见 10.10 |
 | 引脚 | A 类（该接没接）**0**；B 类（新增/挪用）**0**；C1 类（功能错位）**0**；C2 类 **0**（`GPIO0_C4` 的 pwrseq 复用已随 SDIO 撤回） |
-| 板级判据 | **77/77**，判据自测 **30/30** |
-| 白名单 | 节点级 **2 条**（`/wireless-bluetooth`、`/serial@febb0000`：本项目不用蓝牙，有意关闭原厂使能节点，逐条写明理由）、前缀级 0 条、属性级 1 条（`eee-broken-1000t`） |
+| 板级判据 | **77/77**，判据自测 **30/30** + `console-rootfs-gate --selftest` **3/3** |
+| 白名单 | 节点级 **3 条**（`/wireless-bluetooth`、`/serial@febb0000`：本项目不用蓝牙，有意关闭原厂使能节点；`/fiq-debugger`：使能会独占 uart2 使 ttyS2 失效，见 10.10）、前缀级 0 条、属性级 **3 条**（`eee-broken-1000t`、`/chosen` 的 `bootargs` 与 `stdout-path`），逐条写明理由 |
 
-### 10.4 四道门（改 DTS 后必须全过，CI 已按此编排）
+### 10.4 五道门（改 DTS 后必须全过，CI 已按此编排）
 
 ```bash
 # ⓪ 基线件没被动过
@@ -317,11 +317,19 @@ python3 tools/pin-map-audit.py factory/rk3588-dc-a588.dtb build/board.dtb
 
 # ④ 规格书引脚核对（不依赖基线，直接对官方规格书 V04 求值；见 10.7）
 python3 tools/spec-pins-crosscheck.py build/board.dtb
+
+# ⑤ 控制台/挂根门禁（/chosen 无 bootargs、stdout-path 在位、fiq-debugger 未独占 uart2）
+python3 tools/console-rootfs-gate.py --selftest
+python3 tools/console-rootfs-gate.py build/board.dtb
 ```
 
 前 ①~③ 都是「本仓 vs 基线」，**基线错则三道门一起错**。④ 用官方规格书的逐脚定义表
 直接对 DTB 求值，是唯一能发现「基线本身与实物不符」的一道。已登记的 2 处已知取舍
 （OTG VBUS 脚二义、CAM4 SYNC1 被摄像头供电占）写在脚本 `SPEC_PINS` 的 `known` 字段；`--strict` 可把它们也当红，用于定期复核白名单。
+
+⑤ 是 2026-11-30 刷机挂根事故后新增的**硬门**（见 10.10）：它不看基线、只看产物 DTB 本身 ——
+`/chosen` 里只要出现 `bootargs` 就会盖掉引导器生成的 `root=`，`fiq-debugger` 只要 okay 就会
+把 `ttyS2` 顶掉。这两条都是"本地编译全绿、刷到板上直接进不了系统"的故障，必须由机器守。
 
 ### 10.5 编译 DTB 必须带 `-@`（这条踩过）
 
