@@ -299,18 +299,43 @@ jobs:
         run: |
           set -e
           DT=/tmp/rk3588-dc-a588.dtb
-          if fdtget -p "$DT" /chosen bootargs >/dev/null 2>&1; then
-            echo "!! /chosen/bootargs 又出现了 —— 会盖掉 boot.scr 的 root=UUID=，禁止出包"
-            fdtget -p "$DT" /chosen bootargs
-            exit 1
-          fi
-          echo "✅ /chosen 无 bootargs（交给引导器按介质生成）"
-          SP=$(fdtget -p "$DT" /chosen stdout-path)
-          echo "✅ stdout-path = $SP"
-          FIQ=$(fdtget -p "$DT" /fiq-debugger status)
-          [ "$FIQ" = "disabled" ] || {
-            echo "!! fiq-debugger = \"$FIQ\" —— 会独占 uart2，使 console=ttyS2 失效"; exit 1; }
-          echo "✅ fiq-debugger = disabled（uart2 留给 ttyS2）"
+          dtc -q -I dtb -O dts -o /tmp/dt.check.dts "$DT"
+          python3 - <<'PY'
+import re, sys
+
+src = open('/tmp/dt.check.dts', encoding='utf-8', errors='replace').read()
+
+def block(name):
+    """取根下 <name> 节点的整段源码（dtc 输出是单个 tab 缩进）。"""
+    m = re.search(r'\n\t' + re.escape(name) + r'\s*\{(.*?)\n\t\};', src, re.S)
+    return None if m is None else m.group(1)
+
+fails = []
+ch = block('chosen')
+if ch is None:
+    fails.append('根下没有 /chosen 节点')
+else:
+    if 'bootargs' in ch:
+        fails.append('/chosen 仍有 bootargs —— 会盖掉 boot.scr 的 root=UUID=，'
+                     '内核拿占位 PARTUUID 挂根必失败')
+    if 'stdout-path' not in ch:
+        fails.append('/chosen 缺 stdout-path（uart2 @1500000）')
+    else:
+        print('   /chosen =%s' % ' '.join(ch.split()))
+
+fiq = block('fiq-debugger')
+if fiq is None:
+    print('   /fiq-debugger 不存在（等价于关闭）')
+elif 'status = "disabled"' not in fiq:
+    fails.append('/fiq-debugger 未 disabled —— 内核 CONFIG_FIQ_DEBUGGER=y 时独占 uart2，'
+                 'console=ttyS2 会静默失效')
+
+if fails:
+    for f in fails:
+        print('!! ' + f)
+    sys.exit(1)
+print('✅ 控制台/挂根门禁通过：/chosen 无 bootargs、stdout-path 在位、fiq-debugger 未占用 uart2')
+PY
 
       - name: 出厂权威件指纹校验（防误替换；换真值必须同步改 SHA256SUMS）
         run: |
