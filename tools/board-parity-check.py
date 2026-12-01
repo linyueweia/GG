@@ -8,7 +8,9 @@
 
 覆盖：SoC IP 块（VPU/VDEC/VENC/IEP/JPEG/RNG/mpp-srv）/ 存储（eMMC·TF·SATA0）/
       双网卡路径（gmac0 RGMII 时序 + PCIe RTL8111）/ USB 全家（USB2 host ×2、
-      USB3 drd/host glue）/ 双 HDMI + HDMI-IN / PCIe2x1 双口 / PMIC（RK806 单体）。
+      USB3 drd/host glue）/ 双 HDMI + HDMI-IN / PCIe2x1 双口 / PMIC（RK806 单体）/
+      加速器（GPU kbase 绑定 + panthor 同址节点关闭 / NPU 单节点三核 + 共用 IOMMU /
+      RGA×3 / JPEG-Enc×4 / AV1D 出厂关闭）。
 
 路径映射依据（勿凭记忆改，改前先核对）：
   · 权威件 patch/kernel/rk35xx-vendor-6.1/dt/rk3588-dc-a588.dts(.dtsi)（Archive-DC-A588
@@ -309,6 +311,26 @@ def r_not_has(path, prop, why=""):
     return rule
 
 
+def r_str_any(path, prop, want, why=""):
+    """多串属性（compatible）判定：任一串命中即通过。
+
+    为什么不能复用 r_str：dtc 把 compatible 编成 "a\\0b\\0"，as_str 只取第一串。
+    GPU 的 compatible 在 vendor 树里是 "arm,mali-bifrost"（单串），但一旦有人
+    照主线写法改成 "rockchip,rk3588-mali","arm,mali-valhall-csf"，只比第一串
+    会误判成绿 —— 而 kbase 的 of_match 根本不认 valhall-csf，结果是 0 绑定。
+    """
+    def rule(n, ph):
+        if path not in n:
+            return "节点 %s 不存在" % path
+        v = n[path].get(prop)
+        if v is None:
+            return "%s 缺属性 %s" % (path, prop)
+        got = [x.decode("utf-8", "replace") for x in v.split(b"\x00") if x]
+        return None if want in got else "%s %s=%s，不含 %r%s" % (
+            path, prop, got, want, ("（%s）" % why) if why else "")
+    return rule
+
+
 def r_absent(path, why=""):
     """断言节点整体不存在（出厂 DTS 里没有的负载开关，本仓也不得凭空引入）。"""
     def rule(n, ph):
@@ -351,6 +373,25 @@ IP_BLOCKS = (
 # 出厂 DTB 里显式 disabled 的 IP 块：本仓必须保持 disabled（不得擅自使能）
 IP_OFF = ("/vepu@fdb50000",)          # vepu 与 rkvenc 功能重叠，编码走 rkvenc-core
 IP_TRNG = "/rng@fe378000"             # 出厂原值 okay（硬件 TRNG）
+
+# ---- 加速器：GPU / NPU（vendor 6.1 与主线是两套完全不同的绑定关系，别混）----
+# GPU：vendor 6.1 的 Mali 驱动是 ARM kbase（CONFIG_MALI_BIFROST=y），
+#      of_match 只有 "arm,mali-bifrost"；同址还挂着上游 panthor 的节点，
+#      必须 disabled（两个驱动抢同一寄存器区，谁先 probe 谁把对方饿死）。
+GPU = "/gpu@fb000000"
+GPU_PANTHOR = "/gpu-panthor@fb000000"
+# NPU：vendor 6.1 是「单节点三核」（rockchip,rk3588-rknpu）+ 四 bank 共用 IOMMU；
+#      5.10 老形态的 npu@fdac0000 / npu@fdad0000 分核节点在 6.1 树里根本不存在，
+#      一旦被人从老 DTS 抄进来，rknpu 会重复注册 → 首核能跑、其余核 job 超时。
+NPU = "/npu@fdab0000"
+NPU_IOMMU = "/iommu@fdab9000"
+NPU_SPLIT = ("/npu@fdac0000", "/npu@fdad0000")
+# RGA ×3 / JPEG 编码核 ×4 / AV1D：2D 缩放、JPEG 编码、AV1 硬解
+RGA = ("/rga@fdb60000", "/rga@fdb70000", "/rga@fdb80000")
+JPEGE = ("/jpege-core@fdba0000", "/jpege-core@fdba4000",
+         "/jpege-core@fdba8000", "/jpege-core@fdbac000")
+AV1D = "/av1d@fdc70000"
+AV1D_IOMMU = "/iommu@fdca0000"
 
 GPIO1 = "/pinctrl/gpio@fec20000"
 GPIO2 = "/pinctrl/gpio@fec30000"
@@ -511,6 +552,44 @@ GROUPS = [
          r_has("/mmc@fe2c0000", "vmmc-supply",
                "定昌出厂 dtsi：vmmc-supply = <&vcc_3v3_sd_s0>")),
     ]),
+    ("(2k) 加速器：GPU(kbase) / NPU(三核一体) / RGA / JPEG-Enc —— 这几块错了不会报错，"
+     "只会「命令跑了但没加速」或「NPU 常驻 100%」，比开不起来更难查", [
+        # GPU：vendor 6.1 = ARM kbase，只认 arm,mali-bifrost
+        ("gpu@fb000000 okay（Mali-G610 能绑定的前提）", r_status(GPU)),
+        ("gpu compatible 含 arm,mali-bifrost（kbase 的 of_match 只有这一串）",
+         r_str_any(GPU, "compatible", "arm,mali-bifrost")),
+        ("gpu mali-supply 在位（缺则 probe 拿不到电，频率锁最低甚至 -EPROBE_DEFER）",
+         r_has(GPU, "mali-supply")),
+        ("gpu operating-points-v2 在位（DVFS 表；缺则固定频率跑）",
+         r_has(GPU, "operating-points-v2")),
+        ("gpu-panthor@fb000000 必须 disabled（与 kbase 同址互抢，开了两个都 probe 不成）",
+         r_status(GPU_PANTHOR, "disabled")),
+        # NPU：vendor 6.1 = 单节点三核 + 四 bank 共用 IOMMU
+        ("npu@fdab0000 okay（三核一体节点）", r_status(NPU)),
+        ("npu compatible = rockchip,rk3588-rknpu（rknpu 驱动 of_match）",
+         r_str_any(NPU, "compatible", "rockchip,rk3588-rknpu")),
+        ("npu iommus 在位（rknn 走 DMA 映射，缺 IOMMU 直接申请内存失败）",
+         r_has(NPU, "iommus")),
+        ("iommu@fdab9000 okay（NPU 三核共用的四 bank IOMMU）", r_status(NPU_IOMMU)),
+        ("npu operating-points-v2 在位（DVFS；缺则锁频，推理慢一半）",
+         r_has(NPU, "operating-points-v2")),
+        ("不得存在 npu@fdac0000（5.10 分核形态；6.1 树里出现即重复注册）",
+         r_absent(NPU_SPLIT[0], "vendor 6.1 = 单节点三核")),
+        ("不得存在 npu@fdad0000（同上）",
+         r_absent(NPU_SPLIT[1], "vendor 6.1 = 单节点三核")),
+        # RGA / JPEG-Enc / AV1D
+        ("rga@fdb60000 okay（2D 加速，桌面合成/缩放）", r_status(RGA[0])),
+        ("rga@fdb70000 okay（2D 加速）", r_status(RGA[1])),
+        ("rga@fdb80000 okay（2D 加速）", r_status(RGA[2])),
+        ("jpege-core@fdba0000 okay（JPEG 编码核 1/4）", r_status(JPEGE[0])),
+        ("jpege-core@fdba4000 okay（JPEG 编码核 2/4）", r_status(JPEGE[1])),
+        ("jpege-core@fdba8000 okay（JPEG 编码核 3/4）", r_status(JPEGE[2])),
+        ("jpege-core@fdbac000 okay（JPEG 编码核 4/4）", r_status(JPEGE[3])),
+        ("av1d@fdc70000 disabled（vendor 6.1 无 AV1 解码驱动；出厂原值，不得擅自开）",
+         r_status(AV1D, "disabled")),
+        ("iommu@fdca0000 okay（AV1D 共享 IOMMU，解码器关但它仍被其它块引用）",
+         r_status(AV1D_IOMMU)),
+    ]),
 ]
 
 RULES = [(name, rule) for _, items in GROUPS for name, rule in items]
@@ -592,7 +671,20 @@ def synth_tree():
         BT: {"status": _s("disabled")},
         UART8: {"status": _s("disabled")},
         ALIASES: {"mmc0": _s(EMMC), "mmc1": _s(TF), "mmc2": _s(SDIO)},
+        # 加速器（vendor 6.1 形态）：kbase GPU + 上游 panthor 同址节点 disabled；
+        # NPU 单节点三核 + 共用 IOMMU；RGA×3 / JPEG-Enc×4 / AV1D 出厂 disabled
+        GPU: {"status": _s("okay"), "compatible": _s("arm,mali-bifrost"),
+              "mali-supply": _p32(0x01), "operating-points-v2": _p32(0x05)},
+        GPU_PANTHOR: {"status": _s("disabled"),
+                      "compatible": _s("rockchip,rk3588-mali") + b"\x00" + _s("arm,mali-valhall-csf")},
+        NPU: {"status": _s("okay"), "compatible": _s("rockchip,rk3588-rknpu"),
+              "iommus": _p32(0xA6), "operating-points-v2": _p32(0xA5)},
+        NPU_IOMMU: {"status": _s("okay")},
+        AV1D: {"status": _s("disabled")},
+        AV1D_IOMMU: {"status": _s("okay")},
     }
+    for p in RGA + JPEGE:
+        t[p] = {"status": _s("okay")}
     for p in USB2_NODES:
         t[p] = {"status": _s("okay")}
     for p in IP_BLOCKS:
@@ -671,6 +763,22 @@ def selftest():
                                        "gpio": _p32(0x02, 5, 0)})),
         ("mini PCIe 挂上 vpcie3v3-supply（等一个不存在的轨，模块不上电）", None,
          lambda t: t[PCIE_MINIPCIE].__setitem__("vpcie3v3-supply", _p32(0x01))),
+        # ── 加速器负例：这几条是"不报错但不出活"的那类故障 ──
+        ("gpu compatible 换成主线 CSF 串（kbase 不认 → 0 绑定，glxinfo 退回 llvmpipe）", None,
+         lambda t: t[GPU].__setitem__("compatible",
+                                      _s("rockchip,rk3588-mali") + b"\x00" + _s("arm,mali-valhall-csf"))),
+        ("gpu-panthor 被误开（与 kbase 同址互抢，两个都 probe 不成）", None,
+         lambda t: t[GPU_PANTHOR].__setitem__("status", _s("okay"))),
+        ("gpu 删掉 mali-supply（probe 拿不到电 → 频率锁最低/-EPROBE_DEFER）", None,
+         lambda t: t[GPU].pop("mali-supply")),
+        ("npu 从老 DTS 抄回 npu@fdac0000 分核节点（6.1 重复注册 → 非首核 job 超时）", None,
+         lambda t: t.__setitem__("/npu@fdac0000", {"status": _s("okay")})),
+        ("npu 删掉 iommus（rknn DMA 映射失败，推理直接报错）", None,
+         lambda t: t[NPU].pop("iommus")),
+        ("iommu@fdab9000 被关（NPU 无 IOMMU，rknn 申请内存失败）", None,
+         lambda t: t[NPU_IOMMU].__setitem__("status", _s("disabled"))),
+        ("av1d 被擅自使能（6.1 无驱动，节点 okay 只会白占时钟/电源域）", None,
+         lambda t: t[AV1D].__setitem__("status", _s("okay"))),
     ]
     for i, case in enumerate(cases):
         name, patches = case[0], case[1]
@@ -736,8 +844,9 @@ def main(argv):
     if fails:
         print("!! DTB 自证失败 %d/%d 条" % (len(fails), len(RULES)), file=sys.stderr)
         return 1
-    print("    ✅ DTB 自证通过（%d/%d）：SoC IP 块 / 存储 / gmac0 时序 / 双 PCIe / "
-          "USB 全家 / HDMI·HDMI-IN / RK806 出厂形态" % (len(RULES), len(RULES)))
+    print("    ✅ DTB 自证通过（%d/%d）：SoC IP 块 / 加速器(GPU·NPU·RGA·JPEG-Enc) / 存储 / "
+          "gmac0 时序 / 双 PCIe / USB 全家 / HDMI·HDMI-IN / RK806 出厂形态"
+          % (len(RULES), len(RULES)))
     return 0
 
 
