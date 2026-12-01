@@ -331,6 +331,36 @@ def r_str_any(path, prop, want, why=""):
     return rule
 
 
+def r_str_none(path, prop, bad, why=""):
+    """多串属性里不得出现 bad 中的任一串（官方 R2 的写法混进来会抢绑/误绑）。"""
+    def rule(n, ph):
+        if path not in n:
+            return "节点 %s 不存在" % path
+        v = n[path].get(prop)
+        if v is None:
+            return None
+        got = [x.decode("utf-8", "replace") for x in v.split(b"\x00") if x]
+        hit = [x for x in got if x in bad]
+        return None if not hit else "%s %s 含 %s%s" % (
+            path, prop, hit, ("（%s）" % why) if why else "")
+    return rule
+
+
+def r_off(path, why=""):
+    """断言节点「不存在或 disabled」（容忍两种出厂写法，但绝不允许 okay）。"""
+    def rule(n, ph):
+        if path not in n:
+            return None
+        v = n[path].get("status")
+        if v is None:
+            return "%s 存在且无 status（默认 okay）%s" % (
+                path, ("（%s）" % why) if why else "")
+        got = as_str(v)
+        return None if got == "disabled" else "%s status=%r，期望 disabled%s" % (
+            path, got, ("（%s）" % why) if why else "")
+    return rule
+
+
 def r_absent(path, why=""):
     """断言节点整体不存在（出厂 DTS 里没有的负载开关，本仓也不得凭空引入）。"""
     def rule(n, ph):
@@ -392,6 +422,17 @@ JPEGE = ("/jpege-core@fdba0000", "/jpege-core@fdba4000",
          "/jpege-core@fdba8000", "/jpege-core@fdbac000")
 AV1D = "/av1d@fdc70000"
 AV1D_IOMMU = "/iommu@fdca0000"
+
+# ---- 官方 EasePi R2 与本板的「同名不同机」冲突点 ----
+# rk3588-easepi-r2.dtb 是飞牛固件在 DC-A588 上**实际跑的那一份**（GG-DTB 仓
+# 05_fnOS_Armbian_20260903 提取件，model="EasePi R2"）。但它不是本板的配置：
+#   · R2 = 4×2.5GbE PCIe 软路由：gmac0/gmac1 全 disabled，SATA 用 fe220/fe230
+#   · 本板 = gmac0 板载千兆 + RTL8111(PCIe) 双口，SATA 只有 fe210
+#   · R2 的 WiFi = ap6255 + SDIO；本板 = AP6275P + PCIe（规格书：WiFi6 802.11ax）
+# 照抄 R2 会把本板的板载千兆与 SATA 一起关掉 —— 这一组是把「不许跟」钉死。
+SATA_R2A = "/sata@fe220000"
+SATA_R2B = "/sata@fe230000"
+GPU_CSF_STR = ("rockchip,rk3588-mali-csf", "arm,mali-valhall-csf")
 
 GPIO1 = "/pinctrl/gpio@fec20000"
 GPIO2 = "/pinctrl/gpio@fec30000"
@@ -590,6 +631,23 @@ GROUPS = [
         ("iommu@fdca0000 okay（AV1D 共享 IOMMU，解码器关但它仍被其它块引用）",
          r_status(AV1D_IOMMU)),
     ]),
+    ("(2l) 本板 ≠ 官方 EasePi R2：R2 的 DTB 是 4×2.5GbE + SDIO WiFi 形态，"
+     "照抄会关掉本板 gmac0 与 SATA0。R2 只作反例基线，冲突项一律钉死", [
+        ("gmac0 必须 okay（R2 里 disabled —— 那是 4 网口软路由，本板板载千兆就是它）",
+         r_status(G0)),
+        ("SATA0@fe210000 必须 okay（R2 把 SATA 挪到 fe220/fe230，本板只有 fe210）",
+         r_status(SATA0)),
+        ("sata@fe220000 不得 okay（R2 形态；本板未引出该控制器）",
+         r_off(SATA_R2A, "R2 用 fe220 跑 SATA，本板不是")),
+        ("sata@fe230000 不得 okay（同上）",
+         r_off(SATA_R2B, "R2 用 fe230 跑 SATA，本板不是")),
+        ("mmc@fe2d0000（SDIO）不得 okay（R2 用它挂 ap6255；本板 WiFi 在 PCIe，"
+         "且 SDIO 引脚 GPIO3_A0~A5 与蓝牙 UART 重叠）",
+         r_off(SDIO, "R2 的 WiFi 走 SDIO，本板走 PCIe")),
+        ("gpu compatible 不得含 rk3588-mali-csf / arm,mali-valhall-csf"
+         "（R2 的 CSF 串，本仓 kbase 不认 → 0 绑定）",
+         r_str_none(GPU, "compatible", GPU_CSF_STR, "R2 写的是 CSF，本仓内核是 kbase")),
+    ]),
 ]
 
 RULES = [(name, rule) for _, items in GROUPS for name, rule in items]
@@ -719,15 +777,15 @@ def selftest():
     cases = [
         ("tx_delay 0x43→0", [(pic(G0, "tx_delay"), b"\x00\x00\x00\x00")]),
         ("phy-mode rgmii-rxid→rgmii", [(pic(G0, "phy-mode"), b"rgmii\x00\x00\x00")]),
-        ("SATA0 okay→disab", [(pic(SATA0, "status"), b"disab")]),
+        ("SATA0 okay→disab（含 R2 反例门禁两条同时命中）", [(pic(SATA0, "status"), b"disab")], None, 2),
         ("mpp-srv okay→disab", [(pic("/mpp-srv", "status"), b"disab")]),
         ("rk806 误加裸名 system-power-controller", None),  # 特例：整属性新增，从树里构造
         ("pcie2x1l1 引脚 PA2→PA3", [(pic(PCIE_RTL8111, "reset-gpios") + 4, _p32(3))]),
         ("hdmirx okay→disab", [(pic(HDMIRX, "status"), b"disab")]),
         ("usbhost3_0 okay→disab", [(pic("/usbhost3_0", "status"), b"disab")]),
         ("wifi_chip_type ap6275p→ap6275q", [(pic(WLAN, "wifi_chip_type"), b"ap6275q\x00")]),
-        ("sdio 主控被误 bring-up（与蓝牙 UART 抢 A0~A5、还占掉 IO1）", None,
-         lambda t: t[SDIO].__setitem__("status", _s("okay"))),
+        ("sdio 主控被误 bring-up（与蓝牙 UART 抢 A0~A5、还占掉 IO1；R2 反例门禁同命中）",
+         None, lambda t: t[SDIO].__setitem__("status", _s("okay")), 2),
         ("蓝牙节点被误开（A2~A5 与 3 个 BT 控制脚重新被占）", None,
          lambda t: t[BT].__setitem__("status", _s("okay"))),
         ("aliases mmc2 改址（WiFi 序号漂移，块设备命名跟着变）", None,
@@ -764,9 +822,18 @@ def selftest():
         ("mini PCIe 挂上 vpcie3v3-supply（等一个不存在的轨，模块不上电）", None,
          lambda t: t[PCIE_MINIPCIE].__setitem__("vpcie3v3-supply", _p32(0x01))),
         # ── 加速器负例：这几条是"不报错但不出活"的那类故障 ──
-        ("gpu compatible 换成主线 CSF 串（kbase 不认 → 0 绑定，glxinfo 退回 llvmpipe）", None,
+        ("gpu compatible 换成主线 CSF 串（kbase 不认 → 0 绑定，glxinfo 退回 llvmpipe；R2 反例门禁同命中）",
+         None, lambda t: t[GPU].__setitem__("compatible",
+                                            _s("rockchip,rk3588-mali") + b"\x00" + _s("arm,mali-valhall-csf")), 2),
+        ("gpu 双串并列（bifrost + csf 都写，R2 反例门禁拦下）", None,
          lambda t: t[GPU].__setitem__("compatible",
-                                      _s("rockchip,rk3588-mali") + b"\x00" + _s("arm,mali-valhall-csf"))),
+                                      _s("arm,mali-bifrost") + b"\x00" + _s("rockchip,rk3588-mali-csf"))),
+        ("gmac0 照 R2 关掉（本板板载千兆直接消失）", None,
+         lambda t: t[G0].__setitem__("status", _s("disabled")), 2),
+        ("sata@fe220000 照 R2 打开（本板未引出，白占 phy）", None,
+         lambda t: t.__setitem__(SATA_R2A, {"status": _s("okay")})),
+        ("sata@fe230000 照 R2 打开（同上）", None,
+         lambda t: t.__setitem__(SATA_R2B, {"status": _s("okay")})),
         ("gpu-panthor 被误开（与 kbase 同址互抢，两个都 probe 不成）", None,
          lambda t: t[GPU_PANTHOR].__setitem__("status", _s("okay"))),
         ("gpu 删掉 mali-supply（probe 拿不到电 → 频率锁最低/-EPROBE_DEFER）", None,

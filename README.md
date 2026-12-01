@@ -27,7 +27,7 @@ GG/
 ├── extensions/a588-roceos.sh         # roceos 网页后台 + 更新防护（移植自 t68m-roceos.sh）
 ├── official-roceos.txt               # roceos 载荷 pin 唯一真源（CI 自动跟版改写）
 ├── tools/
-│   ├── board-parity-check.py         # A588 专属 DTB 判据（77 条，语义绑定 + 合成 DTB 自测 30/30）
+│   ├── board-parity-check.py         # A588 专属 DTB 判据（104 条，语义绑定 + 合成 DTB 自测 41/41）
 │   ├── factory-parity-audit.py       # 基线件 DTB vs 构建 DTB 全树语义审计（硬红必须 0）
 │   ├── reverify-factory.py           # 拿到原厂 DTB 后一条命令判断哪些结论要翻案（见 10.6）
 │   ├── pin-map-audit.py              # 引脚级逐脚对照（A 类漏接 / B 类挪用 / C 类功能错位）
@@ -220,9 +220,9 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 |---|---|---|
 | Release 发布后自证报红，但资产其实齐全（r6） | 回读用带目录的 `build/output/images/x.img.sha` 去比资产 basename | 逐件取 `basename` 比对；三用例干跑（含逐字节复现原错误）验证 |
 | 构建 4m33s 挂掉：`Bare repo worktree gitdir not found` + `exit 43`（run 46261130264 / r8） | 缓存了 worktree（`cache/sources`）却漏掉其指针目标（`cache/git-bare`）；框架检出无自愈分支 | **移除全部 actions/cache**（含 binfmt 镜像缓存）+ 干净状态断言 + 结论写入工作流文件头 |
-| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 77 条判据 |
+| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 104 条判据 |
 | 同方案 H88K 固件 1.4G、DC 仅约 800M | `BOARD_FIRMWARE_INSTALL="-full"` 拉入 `armbian-firmware-full`（1.2GB） | HH 仓改为空值走精简 `armbian-firmware`（923MB），与官方 minimal 口径一致 |
-| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；77 条判据正向断言 + 原厂审计白名单注明依据 |
+| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；104 条判据正向断言 + 原厂审计白名单注明依据 |
 | DTS 基线三次翻车，白跑三轮构建（2026-11-29） | ① 先把 EVB7 公版 DTB 当出厂真值（`model` 都不是本板）；② 换成第三方适配版的孤立 DTS 片段，它把 LED 覆写成 GPIO4_B0、删了 4G/USB 电源轨、还塞了板上没有的 fusb302；③ 最终以定昌 BSP 内核树为准 | 三轮全部推翻重写；`pin-map-audit.py` 逐脚对照 + 正反断言 + `reverify-factory.py` 挡"自己验自己"；详见第十节 |
 | dtb 快验报 350 条硬红，本地同命令 0 条（run 46271662688） | 快验那条手写 `dtc` 漏了 `-@`，丢 348 个 `/pinctrl/*` 组；此前对照件是 EVB7 也缺组，两边对等所以一直没暴露 | 快验 `dtc` 补 `-@`；审计工具加"节点数骤降"体检；详见 10.5 |
 | **刷完固件进不了系统**：HDMI 停在 `(initramfs)` 急救 shell、两个网口零流量、`192.168.100.1` 打不开、串口到 `Starting kernel ...` 后一字不差全静默（2026-11-30 实机，屏幕取证） | ① 原厂 DTS `/chosen/bootargs` 硬编码 `root=PARTUUID=614e0000-0000`（RK Android SDK 占位值）。U-Boot 的 fdt fixup **只在 `/chosen` 没有 bootargs 时**才写入环境变量值，于是 boot.scr 拼好的 `root=UUID=<根分区>` 被整行盖掉 → 内核拿占位 PARTUUID 挂根 → `ALERT! PARTUUID=614e0000-0000 does not exist. Dropping to a shell!` → 系统**从未进入 systemd**（所以网络/后台/网口全是死的，不是网络配置问题）。② `fiq-debugger` 仍 `okay` 且内核 `CONFIG_FIQ_DEBUGGER=y` ⇒ 它独占 uart2 注册成 `ttyFIQ0`，`console=ttyS2,1500000` 静默失效 ⇒ 内核接手的日志一个字都到不了串口 | 删 `/chosen/bootargs`，改 `stdout-path = "/serial@feb50000:1500000n8"`（主线 rk3588-evb 同款）；`fiq-debugger` 置 `disabled`；新增 CI 门禁「`/chosen` 无 bootargs + stdout-path 在位 + fiq-debugger=disabled」；原厂审计白名单逐条登记依据（10.10） |
@@ -296,7 +296,7 @@ dtb 反编译或早期 BSP 提取移植 —— 所以它**不构成"原厂签名
 | 节点 | 仅原厂 **0**；本仓多 **0** 个实体节点（`/sdio-pwrseq` 已随 SDIO bring-up 一并撤回） |
 | 属性 | 原厂使能节点的属性**逐项一致**；差异只有三条、全部是本仓声明并登记白名单的增强/有意改动：`eee-broken-1000t`（千兆口静默丢包加固）、`/chosen` 的 `bootargs`（删除，交给引导器）与 `stdout-path`（新增，指向 uart2@1500000），后两条见 10.10 |
 | 引脚 | A 类（该接没接）**0**；B 类（新增/挪用）**0**；C1 类（功能错位）**0**；C2 类 **0**（`GPIO0_C4` 的 pwrseq 复用已随 SDIO 撤回） |
-| 板级判据 | **77/77**，判据自测 **30/30** + `console-rootfs-gate --selftest` **3/3** |
+| 板级判据 | **104/104**，判据自测 **41/41** + `console-rootfs-gate --selftest` **3/3** |
 | 白名单 | 节点级 **3 条**（`/wireless-bluetooth`、`/serial@febb0000`：本项目不用蓝牙，有意关闭原厂使能节点；`/fiq-debugger`：使能会独占 uart2 使 ttyS2 失效，见 10.10）、前缀级 0 条、属性级 **3 条**（`eee-broken-1000t`、`/chosen` 的 `bootargs` 与 `stdout-path`），逐条写明理由 |
 
 ### 10.4 五道门（改 DTS 后必须全过，CI 已按此编排）
@@ -518,6 +518,39 @@ mmc0/1/2 序号——**五个真件（含 ztl 三个机型）逐项与基线相�
 python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb \
     factory/official-fw/05_fnOS_dc-a588.dtb
 ```
+
+### 10.9.1 官方 EasePi R2 件：那是「另一台机器」，只作反例基线（2026-12-01）
+
+同一个 fnOS 镜像的 `BOOT:/dtb/rockchip/` 下**同时存在** `rk3588-dc-a588.dtb` 和
+`rk3588-easepi-r2.dtb`（GG-DTB 仓 `05_fnOS_Armbian_20260903`），后者 `model = "EasePi R2"`。
+R2 是 iNextOS 官方支持的 4×2.5GbE 软路由，**不是本板**：
+
+| 项 | 官方 EasePi R2 | 本板 DC-A588（规格书 + 定昌 BSP） |
+|---|---|---|
+| 板载千兆 `gmac0@fe1b0000` | **disabled** | **okay**（eth0 就是它） |
+| SATA | `fe220000` / `fe230000` okay，`fe210000` disabled | **只有 `fe210000` okay** |
+| WiFi | `ap6255` + SDIO（`mmc@fe2d0000` okay） | `ap6275p` + PCIe（`pcie2x1l0`，规格书 WiFi6 802.11ax） |
+| 网口形态 | 4 个 PCIe 网口（`eth_order` 0001~0004） | 双千兆 = gmac0 + RTL8111(PCIe 域3) |
+| NPU | 带 `npu@fdac0000` / `npu@fdad0000` 分核节点 | 单节点三核（`npu@fdab0000`，reg 覆盖三核） |
+| GPU | `rockchip,rk3588-mali-csf` + `arm,mali-valhall` | vendor 6.1 是 kbase：`arm,mali-bifrost` |
+
+**照抄 R2 会同时关掉本板的板载千兆和 SATA0**，并把 WiFi 按 SDIO/AP6255 去找
+（本板是 PCIe/AP6275P）—— 这与实机症状一一对应：WiFi 打不开、NPU 常驻 100%、
+网口/SATA 异常。所以 R2 件在本仓的角色是**反例基线**，不是权威件。
+
+已落成硬门禁（`board-parity-check.py` 第 (2l) 组 6 条）：gmac0 必须 okay、
+`SATA0@fe210000` 必须 okay、`sata@fe220/230` 不得 okay、`mmc@fe2d0000`(SDIO)
+不得 okay、GPU compatible 不得含 CSF 串。负例自测逐条精确报红。
+
+判断实机到底跑的哪份，一条命令：
+
+```bash
+cat /proc/device-tree/model      # 输出 "EasePi R2" ⇒ 厂商套用了 R2 件；"DCZTL DC A588" ⇒ 用的是本板件
+```
+
+框架层面仍按官方 R2 的做法对齐（`BOOTCONFIG`/`KERNEL_TARGET`/`BOOT_SCENARIO`/
+`IMAGE_PARTITION_TABLE`/udev 改名/`eth_order`/`apt-mark hold linux-dtb`），这些已在
+`config/boards/dc-a588.csc` 里逐条注明「官方 easepi-r2 同款」。
 
 ### 10.10 两处**有意偏离原厂**（2026-11-30 实机事故倒逼；勿回退）
 
