@@ -44,13 +44,16 @@ GG/
 ├── extensions/a588-roceos.sh         # roceos 网页后台 + 更新防护（移植自 t68m-roceos.sh）
 ├── official-roceos.txt               # roceos 载荷 pin 唯一真源（CI 自动跟版改写）
 ├── tools/
-│   ├── board-parity-check.py         # A588 专属 DTB 判据（104 条，语义绑定 + 合成 DTB 自测 41/41）
+│   ├── board-parity-check.py         # A588 专属 DTB 判据（105 条，语义绑定 + 合成 DTB 自测 42/42）
 │   ├── factory-parity-audit.py       # 基线件 DTB vs 构建 DTB 全树语义审计（硬红必须 0）
 │   ├── reverify-factory.py           # 拿到原厂 DTB 后一条命令判断哪些结论要翻案（见 10.6）
 │   ├── pin-map-audit.py              # 引脚级逐脚对照（A 类漏接 / B 类挪用 / C 类功能错位）
 │   ├── dts-lint.py                   # 板级 DTS 纯文本语法门（秒级）
 │   ├── gpt-fix.py                    # GPT 元数据校验/修复（MBR 表时自动跳过）
 │   ├── packages-parity-check.py      # 包集合 vs 官方 minimal 口径核对（含 aggregation.py L89-91 官方机制说明）
+│   ├── spec-pins-crosscheck.py       # 规格书 V04 逐脚 ↔ 实编译 DTB（不依赖基线）
+│   ├── console-rootfs-gate.py        # /chosen·stdout-path·fiq-debugger 复合门禁
+│   ├── verify-image-gate.sh          # 镜像层启动/挂根闭环（boot.scr↔UUID↔fstab↔WiFi 固件）
 │   ├── check-roceos.py / roceos-sync.py  # roceos 跟官方在线升级通道
 └── docs-ref/
     ├── extracted.dts                 # ⚠️ EVB7 公版 DTB 反编译（8448 行），非本板出厂件，仅查节点路径
@@ -237,9 +240,9 @@ A/B 对照官方镜像、DDR 固件证据链、MBR 定案、BUILD_MINIMAL/网络
 |---|---|---|
 | Release 发布后自证报红，但资产其实齐全（r6） | 回读用带目录的 `build/output/images/x.img.sha` 去比资产 basename | 逐件取 `basename` 比对；三用例干跑（含逐字节复现原错误）验证 |
 | 构建 4m33s 挂掉：`Bare repo worktree gitdir not found` + `exit 43`（run 46261130264 / r8） | 缓存了 worktree（`cache/sources`）却漏掉其指针目标（`cache/git-bare`）；框架检出无自愈分支 | **移除全部 actions/cache**（含 binfmt 镜像缓存）+ 干净状态断言 + 结论写入工作流文件头 |
-| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 104 条判据 |
+| `task=build` 手动构建时 DTB 快验被跳过（run 46262854164） | dtb job 的 `if` 只放行 `auto|dtb` | 条件加 `build`；任何会构建的入口都必须先过 105 条判据 |
 | 同方案 H88K 固件 1.4G、DC 仅约 800M | `BOARD_FIRMWARE_INSTALL="-full"` 拉入 `armbian-firmware-full`（1.2GB） | HH 仓改为空值走精简 `armbian-firmware`（923MB），与官方 minimal 口径一致 |
-| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；104 条判据正向断言 + 原厂审计白名单注明依据 |
+| 千兆口静默丢包（carrier up、协商 1000M、错误计数不涨） | vendor 6.1 `stmmac` 恒以 `rx_clk_runs_in_lpi=0` 调 `phy_init_eee` ⇒ LPI 停 xMII RX 时钟 | eth0 PHY 节点加 `eee-broken-1000t`；105 条判据正向断言 + 原厂审计白名单注明依据 |
 | DTS 基线三次翻车，白跑三轮构建（2026-11-29） | ① 先把 EVB7 公版 DTB 当出厂真值（`model` 都不是本板）；② 换成第三方适配版的孤立 DTS 片段，它把 LED 覆写成 GPIO4_B0、删了 4G/USB 电源轨、还塞了板上没有的 fusb302；③ 最终以定昌 BSP 内核树为准 | 三轮全部推翻重写；`pin-map-audit.py` 逐脚对照 + 正反断言 + `reverify-factory.py` 挡"自己验自己"；详见第十节 |
 | dtb 快验报 350 条硬红，本地同命令 0 条（run 46271662688） | 快验那条手写 `dtc` 漏了 `-@`，丢 348 个 `/pinctrl/*` 组；此前对照件是 EVB7 也缺组，两边对等所以一直没暴露 | 快验 `dtc` 补 `-@`；审计工具加"节点数骤降"体检；详见 10.5 |
 | **刷完固件进不了系统**：HDMI 停在 `(initramfs)` 急救 shell、两个网口零流量、`192.168.100.1` 打不开、串口到 `Starting kernel ...` 后一字不差全静默（2026-11-30 实机，屏幕取证） | ① 原厂 DTS `/chosen/bootargs` 硬编码 `root=PARTUUID=614e0000-0000`（RK Android SDK 占位值）。U-Boot 的 fdt fixup **只在 `/chosen` 没有 bootargs 时**才写入环境变量值，于是 boot.scr 拼好的 `root=UUID=<根分区>` 被整行盖掉 → 内核拿占位 PARTUUID 挂根 → `ALERT! PARTUUID=614e0000-0000 does not exist. Dropping to a shell!` → 系统**从未进入 systemd**（所以网络/后台/网口全是死的，不是网络配置问题）。② `fiq-debugger` 仍 `okay` 且内核 `CONFIG_FIQ_DEBUGGER=y` ⇒ 它独占 uart2 注册成 `ttyFIQ0`，`console=ttyS2,1500000` 静默失效 ⇒ 内核接手的日志一个字都到不了串口 | 删 `/chosen/bootargs`，改 `stdout-path = "/serial@feb50000:1500000n8"`（主线 rk3588-evb 同款）；`fiq-debugger` 置 `disabled`；新增 CI 门禁「`/chosen` 无 bootargs + stdout-path 在位 + fiq-debugger=disabled」；原厂审计白名单逐条登记依据（10.10） |
@@ -313,10 +316,10 @@ dtb 反编译或早期 BSP 提取移植 —— 所以它**不构成"原厂签名
 | 节点 | 仅原厂 **0**；本仓多 **0** 个实体节点（`/sdio-pwrseq` 已随 SDIO bring-up 一并撤回） |
 | 属性 | 原厂使能节点的属性**逐项一致**；差异只有三条、全部是本仓声明并登记白名单的增强/有意改动：`eee-broken-1000t`（千兆口静默丢包加固）、`/chosen` 的 `bootargs`（删除，交给引导器）与 `stdout-path`（新增，指向 uart2@1500000），后两条见 10.10 |
 | 引脚 | A 类（该接没接）**0**；B 类（新增/挪用）**0**；C1 类（功能错位）**0**；C2 类 **0**（`GPIO0_C4` 的 pwrseq 复用已随 SDIO 撤回） |
-| 板级判据 | **104/104**，判据自测 **41/41** + `console-rootfs-gate --selftest` **3/3** |
+| 板级判据 | **105/105**，判据自测 **42/42** + `console-rootfs-gate --selftest` **3/3** |
 | 白名单 | 节点级 **3 条**（`/wireless-bluetooth`、`/serial@febb0000`：本项目不用蓝牙，有意关闭原厂使能节点；`/fiq-debugger`：使能会独占 uart2 使 ttyS2 失效，见 10.10）、前缀级 0 条、属性级 **3 条**（`eee-broken-1000t`、`/chosen` 的 `bootargs` 与 `stdout-path`），逐条写明理由 |
 
-### 10.4 五道门（改 DTS 后必须全过，CI 已按此编排）
+### 10.4 六道门（改 DTS 后必须全过，CI 已按此编排）
 
 ```bash
 # ⓪ 基线件没被动过
@@ -338,6 +341,11 @@ python3 tools/spec-pins-crosscheck.py build/board.dtb
 # ⑤ 控制台/挂根门禁（/chosen 无 bootargs、stdout-path 在位、fiq-debugger 未独占 uart2）
 python3 tools/console-rootfs-gate.py --selftest
 python3 tools/console-rootfs-gate.py build/board.dtb
+
+# ⑥ 镜像层：启动/挂根闭环（← 2026-12-01 新增，前五道门全绿也保证不了这一条）
+sudo tools/verify-image-gate.sh out/<镜像>.img
+# CI 里等价写法（复用已挂载目录，避免同一 loop 重复挂载）：
+#   sudo tools/verify-image-gate.sh --mounts /mnt/ib /mnt/pr
 ```
 
 前 ①~③ 都是「本仓 vs 基线」，**基线错则三道门一起错**。④ 用官方规格书的逐脚定义表
@@ -347,6 +355,27 @@ python3 tools/console-rootfs-gate.py build/board.dtb
 ⑤ 是 2026-11-30 刷机挂根事故后新增的**硬门**（见 10.10）：它不看基线、只看产物 DTB 本身 ——
 `/chosen` 里只要出现 `bootargs` 就会盖掉引导器生成的 `root=`，`fiq-debugger` 只要 okay 就会
 把 `ttyS2` 顶掉。这两条都是"本地编译全绿、刷到板上直接进不了系统"的故障，必须由机器守。
+
+⑥ 是 2026-12-01 新增的**镜像层**门，回答的是另一类问题：DTB 语义对 ≠ 板子能起来。
+它把四件事钉在一起 —— `boot.scr` 是否真的读 `armbianEnv.txt`、`armbianEnv.rootdev`
+是否等于 p2 的**真实文件系统 UUID**、`/etc/fstab` 的 `/` 项是否与之一致（或干脆没有）、
+内核/initrd/dtb/`/sbin/init`/`/lib/modules`/`/lib/firmware` 是否齐全。
+顺手把 AP6275P 的 bcmdhd 固件软链用 `stat -L` 验目标体积，防止指到 20 字节的转发占位还判绿。
+GF 线就是在这类问题上翻过车（`PARTUUID=614e0000-0000 does not exist → (initramfs)`）：
+DTB 105 条全绿、镜像自证全绿，板子照样停在急救 shell。
+
+### 10.4.1 镜像层自证覆盖清单（`tools/verify-image-gate.sh`）
+
+| # | 断言 | 失败即意味着 |
+|---|---|---|
+| ① | 分区表非 GPT（保护 MBR 0xEE） | 写卡后 GPT 备份头错位，内核严格时不出分区节点 |
+| ② | `boot.scr` 在位且正文引用 `armbianEnv.txt` | u-boot 读不到 rootdev，回落到默认/空 |
+| ③ | `armbianEnv.txt`: `fdtfile` 指本板 dtb；`rootdev=UUID=<p2 实盘>` | 挂了别的板 DTB，或换介质后 UUID 对不上 |
+| ④ | dtb 在且 `fdtget model` 非空 | dtb 是空壳或别的板 |
+| ⑤ | `Image`/`vmlinuz` + `uInitrd`/`initrd.img` 在 | u-boot 无内核可引导 |
+| ⑥ | `/sbin/init` 可执行、`/lib/modules` 非空、`/lib/firmware` 非空 | 根挂上了也起不来服务/无驱动 |
+| ⑦ | `fstab` 的 `/` 为空或 `= UUID=<p2 实盘>` | 写死 `/dev/mmcblkX` → 换介质进 emergency |
+| ⑧ | `ap6275p/fw_bcmdhd.bin` >100KB、`nvram.txt` >1KB（`stat -L`） | bcmdhd 固件加载失败 → WiFi 不可用 |
 
 ### 10.5 编译 DTB 必须带 `-@`（这条踩过）
 
@@ -467,7 +496,7 @@ cat /sys/firmware/fdt > /tmp/factory.dtb
 > **这一节的意义**：前六节证明"我们和基线一致"，本节证明"规格书和我们一致"。
 > 两条线交叉，才敢说这台机器的接口是对的。任何一条单独成立都不够。
 
-### 10.8 WiFi 是 PCIe、蓝牙已关闭（2026-11-30；这一条推翻了 11-29 的 SDIO 增强）
+### 10.8 WiFi 是 PCIe、驱动是 bcmdhd、蓝牙关闭（2026-12-01 修正驱动与上电两处）
 
 **结论**：板载 WiFi 走 **PCIe**，出厂 `pcie2x1l0@fe170000` 就是 `okay`，DTS 不需要为 WiFi 做任何事；
 本仓原「增强②」（`&sdio` + `sdio_pwrseq`）**已撤回**；蓝牙按项目需求**关闭**（原厂是 okay）。
@@ -489,16 +518,62 @@ cat /sys/firmware/fdt > /tmp/factory.dtb
 **改动**（都在增强段，原厂 887 行未动）：
 
 ```dts
-&uart8            { status = "disabled"; };   /* 蓝牙 UART 主机侧 */
+&wireless_wlan      { keep_wifi_power_on; };   /* ⑤ 2026-12-01 新增，见下 */
+&uart8             { status = "disabled"; };   /* 蓝牙 UART 主机侧 */
 &wireless_bluetooth { status = "disabled"; };  /* bluetooth-platdata */
 ```
 
 **收益**：释放 `GPIO3_A2/A3/A4/A5` 与 `GPIO0_C6/C5/A0`；`GPIO3_A0`（排针 IO1）从「被 SDIO_D0 占」
-变回**空闲可用**，可拿去做硬盘活动灯；少一个常驻驱动。**代价**：无蓝牙（本项目不需要）。
-`BT_REG_ON` 不再被拉高，模组 BT 核默认不启动；要彻底断电在模组侧加 10k 下拉即可。
+变回**空闲可用**，可拿去做硬盘活动灯；少一个常驻驱动。**代价**：无蓝牙（见下）。
 
-**如果实机证明我错了**（`lspci` 看不到 Broadcom、`dmesg` 无 `brcmfmac43752-pcie`、也没有 wlan0）：
-把 `&sdio` + `sdio_pwrseq` 段恢复，**同时**保留蓝牙关闭（两者抢同一组脚，不能共存）。
+#### 10.8.1 2026-12-01 修正：WiFi 原本**不可能**起来（两个独立缺陷）
+
+上一版把「DTS 不动」当成了「不用做任何事」。逐行核对 vendor 6.1 源码后有两个硬缺陷：
+
+**缺陷一：没人拉 WL_REG_ON。** `net/rfkill/rfkill-wlan.c` 的 probe 末尾只有
+`if (pdata->wifi_power_remain) rockchip_wifi_power(1);`，而 `wifi_power_remain`
+只由 DT 属性 `keep_wifi_power_on` 置位（L572-576）；该驱动**不注册 rfkill 核心**，
+所以没有 unblock 回调；另一条上电路径 `/sys/class/rfkill/rfkill-wlan/wifi_power`
+是 Android HAL 写的，Debian 用户态无人写它。
+⇒ 原厂 DTS 没有该属性，**GPIO0_C4 恒低，模组内部 LDO 不启动**，`lspci` 根本看不到设备。
+修法：⑤ 段补 `keep_wifi_power_on;`（驱动原生开关；GF 线是 6.18 无此驱动，用
+regulator-fixed，两仓属性名不同，不要互抄）。
+
+**缺陷二：brcmfmac 不支持这颗芯片，bcmdhd 的固件路径又是错的。**
+- `brcmfmac/pcie.c` 的 `brcmf_pcie_fwnames[]` 共 21 项（43602 … 4371/4378/4355），
+  **没有 43752**。所以 `brcm/brcmfmac43752-pcie.*` 在这个内核里是死文件，
+  即使 PCIe 枚举到也只会 `unsupported chip`。
+- 真正通道是 `CONFIG_BCMDHD_PCIE=y`，固件路径编译期写死为
+  `/lib/firmware/ap6275p/fw_bcmdhd.bin` 与 `.../nvram.txt`；
+  而 armbian-firmware 实际提供的是 `fw_bcm43752a2_pcie_ag.bin` 与
+  `nvram_AP6275P.txt`（`nvram_ap6275p.txt` 只是内容为 `"nvram_AP6275P.txt"` 的
+  **转发占位**，20 字节）。名字对不上 ⇒ bcmdhd 固件加载失败 ⇒ 设备被 bcmdhd
+  占住、brcmfmac 也接不了 ⇒ WiFi 永久不可用。
+- 修法：扩展脚本在 `lib/firmware/ap6275p/` 内建两条软链（不改 armbian-firmware，
+  升级不会覆盖），并在扩展自检与镜像自证里用 `stat -L` 验**目标体积**
+  （固件 >100KB、nvram >1KB），防止指向占位文件还判绿。
+
+**这正好解释厂商飞牛为什么 WiFi 开不了**：同一颗 vendor 6.1 内核、同一份固件目录，
+同样的两个缺陷。不是硬件坏。
+
+**实机验证（刷完直接跑）**：
+```bash
+lspci -nn | grep -i broadcom          # 有 14e4:xxxx 才说明上电成功
+dmesg | grep -iE "bcmdhd|bcmpcie"     # 看固件加载是否 failed
+ip link | grep wlan0
+```
+
+**如果上电后仍无设备**：查 `dmesg` 的固件加载路径，而不是回头改 SDIO ——
+本板的 WiFi 总线是 PCIe 这一点，上面三条证据已经钉死。
+
+**蓝牙为什么仍然关**（不是"不需要"，是"当前口径下做不完整"）：
+规格书写了 BT 5.0，但本仓要开蓝牙缺三样东西，且都会破坏现有口径：
+① 内核 `CONFIG_RFKILL_BT` 未编（`bluetooth-platdata` 节点无人上电 BT_REG_ON）；
+② `CONFIG_BT_HCIUART_BCM=y` 只在有 serdev 子节点时才自动绑，而 BSP 用的是
+   platdata + `hciattach` 老路；
+③ 包集合必须与官方 minimal 一致（CI 有硬断言），装 `bluez`/`hcitool` 会直接红。
+⇒ 现状是「硬件在、DTS 关、用户态无工具」，代码里三处都写明了原因。
+要开就得同时改内核 config + 加包 + 写 systemd 服务，属于换口径，需要单独决策。
 
 ### 10.9 官方固件真件交叉验证（2026-11-30；GG-DTB 真值库入库）
 

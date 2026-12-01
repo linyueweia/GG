@@ -4,8 +4,11 @@
 #
 # 移植自 T68M 线 extensions/t68m-roceos.sh（已实机验证），改动仅三处：
 #   ① 函数名/提示换 a588 前缀；② WiFi 固件段保留（载荷内的 aic8800 目录无害，
-#      本板 WiFi 为 AP6275P = PCIe 模组（不是 SDIO），驱动 brcmfmac（BRCMFMAC=m）走 PCIe，
-#      固件 brcm/brcmfmac43752-pcie.* 由 armbian-firmware 提供）；
+#      本板 WiFi 为 AP6275P = PCIe 模组（不是 SDIO）。**驱动是 bcmdhd，不是 brcmfmac**：
+#      vendor 6.1 树的 brcmfmac pcie.c 固件表里没有 BRCM_CC_43752（21 个 entry，
+#      最新到 4378），而 CONFIG_BCMDHD_PCIE=y 才是 Rockchip 给 AP6XXX 用的通道；
+#      bcmdhd 的固件路径是 /lib/firmware/ap6275p/{fw_bcmdhd.bin,nvram.txt}，
+#      与 armbian-firmware 实际文件名不同，故此处建软链补齐）；
 #   ③ 其余逻辑（服务启用手法、更新防护、ttyFIQ0 收尾）逐行同源。
 #
 # 为什么用扩展 + post_post_debootstrap_tweaks 这个早期钩子：
@@ -64,15 +67,31 @@ function post_post_debootstrap_tweaks__a588_roceos() {
 	rm -f "${SDCARD}/etc/nginx/sites-enabled/default"
 
 	# ── 载荷内置固件目录（如有）──────────────────────────────────
-	# 本板 WiFi = 板载 AP6275P（P=PCIe 版，宿主 pcie2x1l0），**不走 SDIO**；
-	# 驱动 brcmfmac（内核 BRCMFMAC=m）以 PCIe 方式枚举，按 vendor/device 匹配固件。
-	# 固件三件套由 armbian-firmware（源自 armbian/firmware 仓库）提供：
-	#   brcm/brcmfmac43752-pcie.bin + .clm_blob + .txt
-	# 注意：曾按 43455-sdio 写（错，那是 SDIO 模块的固件）；实机 lspci 见 Broadcom
-	# 而 dmesg 报 "Direct firmware load ... failed" 时，先查这三个文件在不在。
+	# 本板 WiFi = 板载 AP6275P（P=PCIe 版，宿主 pcie2x1l0），**不走 SDIO**。
+	#
+	# 驱动事实（vendor 6.1 源码逐行核对，别按主线经验想当然）：
+	#   · brcmfmac 不行：drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+	#     的 brcmf_pcie_fwnames[] 共 21 项（43602/4366C/4350/4356/4358/4359/4364/
+	#     4365/4366/4371/4378/4355…），**没有 43752**；即便 PCIe 枚举到，
+	#     也只会报 "unsupported chip"。brcm/brcmfmac43752-pcie.* 在这个内核里是死文件。
+	#   · bcmdhd 才是通道：CONFIG_BCMDHD_PCIE=y，fw 路径写死在
+	#     CONFIG_BCMDHD_FW_PATH="/lib/firmware/ap6275p/fw_bcmdhd.bin"
+	#     CONFIG_BCMDHD_NVRAM_PATH="/lib/firmware/ap6275p/nvram.txt"
+	#     而 armbian-firmware 里实际叫 fw_bcm43752a2_pcie_ag.bin / nvram_AP6275P.txt
+	#     （nvram_ap6275p.txt 只是个内容为 "nvram_AP6275P.txt" 的转发占位）。
+	#   ⇒ 不补这两个名字，bcmdhd probe 必然 "Direct firmware load failed"，
+	#     而 PCIe 设备已被它占住，brcmfmac 也没机会接管 → WiFi 永久不可用。
+	# 补法＝同目录建软链（不改 armbian-firmware 内容，升级不会覆盖）。
 	if [[ -d "${stage}/lib/firmware/aic8800" ]]; then
 		mkdir -p "${SDCARD}/lib/firmware"
 		cp -a "${stage}/lib/firmware/aic8800" "${SDCARD}/lib/firmware/"
+	fi
+
+	# ── AP6275P：给 bcmdhd 补齐它点名的两个文件名 ────────────────
+	APFW="${SDCARD}/lib/firmware/ap6275p"
+	if [[ -d "$APFW" ]]; then
+		[[ -e "$APFW/fw_bcmdhd.bin" ]] || ln -sf fw_bcm43752a2_pcie_ag.bin "$APFW/fw_bcmdhd.bin"
+		[[ -e "$APFW/nvram.txt" ]]      || ln -sf nvram_AP6275P.txt          "$APFW/nvram.txt"
 	fi
 
 	# ── Flask 栈（roceos-ai 用）：apt 优先，失败回退载荷内文件 ────
@@ -186,12 +205,24 @@ function post_post_debootstrap_tweaks__a588_roceos() {
 	[[ -L "${SDCARD}/etc/systemd/system/serial-getty@ttyFIQ0.service" ]] || { display_alert "ttyFIQ0 getty not masked" "$EXTENSION" "err"; fail=1; }
 	[[ -L "${SDCARD}/etc/nginx/sites-enabled/roceos.conf" ]] || { display_alert "nginx site not enabled" "$EXTENSION" "err"; fail=1; }
 	[[ -e "${SDCARD}/etc/nginx/sites-enabled/default" ]] && { display_alert "default site still present" "$EXTENSION" "err"; fail=1; }
-	# ── WiFi 固件三件套必须在镜像内（armbian-firmware 提供）──
-	for f in lib/firmware/brcm/brcmfmac43455-sdio.bin \
-		lib/firmware/brcm/brcmfmac43455-sdio.clm_blob \
-		lib/firmware/brcm/brcmfmac43455-sdio.txt; do
-		[[ -f "${SDCARD}/${f}" ]] || { display_alert "WiFi firmware missing: ${f}" "$EXTENSION" "err"; fail=1; }
+	# ── WiFi 固件：bcmdhd 点名的路径必须真实可用（stat -L 跟随软链）──
+	#   fw_bcmdhd.bin → fw_bcm43752a2_pcie_ag.bin（固件本体，数百 KB）
+	#   nvram.txt     → nvram_AP6275P.txt（真实 NVRAM，数 KB；
+	#                    绝不能指向 nvram_ap6275p.txt，那文件本身只有 20 字节，
+	#                    内容是字符串 "nvram_AP6275P.txt"，bcmdhd 解析会失败）
+	for f in lib/firmware/ap6275p/fw_bcmdhd.bin \
+		lib/firmware/ap6275p/nvram.txt \
+		lib/firmware/ap6275p/config.txt; do
+		[[ -e "${SDCARD}/${f}" ]] || { display_alert "WiFi(bcmdhd) 缺 ${f}" "$EXTENSION" "err"; fail=1; }
 	done
+	if [[ -e "${SDCARD}/lib/firmware/ap6275p/fw_bcmdhd.bin" ]]; then
+		sz=$(stat -Lc %s "${SDCARD}/lib/firmware/ap6275p/fw_bcmdhd.bin" 2>/dev/null || echo 0)
+		(( sz > 102400 )) || { display_alert "fw_bcmdhd.bin 仅 ${sz}B（软链目标不是固件本体）" "$EXTENSION" "err"; fail=1; }
+	fi
+	if [[ -e "${SDCARD}/lib/firmware/ap6275p/nvram.txt" ]]; then
+		sz=$(stat -Lc %s "${SDCARD}/lib/firmware/ap6275p/nvram.txt" 2>/dev/null || echo 0)
+		(( sz > 1024 )) || { display_alert "nvram.txt 仅 ${sz}B（指向了转发占位文件）" "$EXTENSION" "err"; fail=1; }
+	fi
 	[[ $fail == 0 ]] || exit_with_error "a588 roceos customization self-check failed"
 
 	display_alert "roceos web UI installed and enabled (DC_A588)" "$EXTENSION" "info"

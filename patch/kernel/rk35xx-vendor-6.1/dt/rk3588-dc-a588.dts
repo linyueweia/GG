@@ -989,3 +989,23 @@
 &rgmii_phy {
 	eee-broken-1000t;
 };
+
+/* ⑤ 板载 WiFi 上电（WL_REG_ON）
+ * 原厂状态：/wireless-wlan status="okay"、WIFI,poweren_gpio = GPIO0_C4，
+ *           但**没有** keep_wifi_power_on。
+ * 补的依据（vendor 6.1 驱动源码，逐行可查 net/rfkill/rfkill-wlan.c）：
+ *   · of_match 只有 "wlan-platdata"，本节点匹配 → 驱动会 probe；
+ *   · probe 末尾仅 `if (pdata->wifi_power_remain) rockchip_wifi_power(1);`
+ *     而 wifi_power_remain 只由 DT 属性 keep_wifi_power_on 置位（L572-576）；
+ *   · 该驱动不注册 rfkill 核心，没有任何 unblock 回调会自动上电；
+ *   · 唯一另一条上电路径是 /sys/class/rfkill/rfkill-wlan/wifi_power，
+ *     Debian 用户态没有服务会去写它（BSP 是 Android HAL 写的）。
+ *   ⇒ 不加本属性：probe 结束 GPIO0_C4 仍为低 → 模组内部 LDO 不启动 →
+ *     lspci 看不到 Broadcom 设备 → wlan0 永不出现。
+ * 失效后果：WiFi 完全不可用（PCIe 控制器在、设备不枚举），且 dmesg 只在
+ *           pcie 层报 link up，看不出是「没上电」。
+ * 与 GF 线的差异：GF 内核 6.18 没有这个驱动，用 regulator-fixed always-on；
+ *   本仓内核 6.1 有这个驱动，用它的原生开关。两仓属性名不同，不要互抄。 */
+&wireless_wlan {
+	keep_wifi_power_on;
+};

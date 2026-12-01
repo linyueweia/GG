@@ -516,6 +516,11 @@ GROUPS = [
          r_gpio(WLAN, "WIFI,poweren_gpio", GPIO0, 20, 0)),
         ("WIFI,host_wake_irq = <&gpio0 PB2 ACTIVE_HIGH>（出厂原值）",
          r_gpio(WLAN, "WIFI,host_wake_irq", GPIO0, 10, 0)),
+        ("keep_wifi_power_on 必须在位（vendor rfkill-wlan 只在看到它时 probe 即上电；"
+         "缺则 GPIO0_C4 恒低 → 模组内部 LDO 不启动 → lspci 无设备、wlan0 永不出现）",
+         r_has_bool(WLAN, "keep_wifi_power_on",
+                    "net/rfkill/rfkill-wlan.c: probe 末尾 `if (pdata->wifi_power_remain) "
+                    "rockchip_wifi_power(1)`，而 wifi_power_remain 只由该属性置位")),
         ("sdio 主控 mmc@fe2d0000 必须 disabled（出厂原值；bring-up 会与蓝牙 UART 抢 A0~A5，"
          "还会把 IO1=GPIO3_A0 一起占掉）",
          r_status(SDIO, "disabled")),
@@ -726,7 +731,8 @@ def synth_tree():
         GPIO0: {"phandle": _p32(0x04)},
         WLAN: {"wifi_chip_type": _s("ap6275p"),
                "WIFI,poweren_gpio": _p32(0x04, 20, 0),
-               "WIFI,host_wake_irq": _p32(0x04, 10, 0)},
+               "WIFI,host_wake_irq": _p32(0x04, 10, 0),
+               "keep_wifi_power_on": b""},
         SDIO: {"status": _s("disabled")},
         BT: {"status": _s("disabled")},
         UART8: {"status": _s("disabled")},
@@ -786,6 +792,8 @@ def selftest():
         ("hdmirx okay→disab", [(pic(HDMIRX, "status"), b"disab")]),
         ("usbhost3_0 okay→disab", [(pic("/usbhost3_0", "status"), b"disab")]),
         ("wifi_chip_type ap6275p→ap6275q", [(pic(WLAN, "wifi_chip_type"), b"ap6275q\x00")]),
+        ("WiFi 去掉 keep_wifi_power_on（rfkill-wlan 不再 probe 上电，模组不枚举）",
+         None, lambda t: t[WLAN].pop("keep_wifi_power_on", None)),
         ("sdio 主控被误 bring-up（与蓝牙 UART 抢 A0~A5、还占掉 IO1；R2 反例门禁同命中）",
          None, lambda t: t[SDIO].__setitem__("status", _s("okay")), 2),
         ("蓝牙节点被误开（A2~A5 与 3 个 BT 控制脚重新被占）", None,

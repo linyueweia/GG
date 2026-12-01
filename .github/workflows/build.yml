@@ -10,7 +10,7 @@
 #               改两处 pin 并推送。下游 build checkout 到**刚推的提交**。
 #               （注意：只在官方出新版时才发「roceos 载荷」release，不是每次构建都发）
 #   ③ dtb     ：只编板级 DTS 的快验。红了不开整机；
-#               判据与镜像自证同一口径（dts-lint + board-parity-check 104 条
+#               判据与镜像自证同一口径（dts-lint + board-parity-check 105 条
 #               + factory-parity-audit 定昌出厂全树硬红 0 + pin-map-audit 逐脚
 #               + spec-pins-crosscheck 规格书 V04 引脚级）。
 #               前三道是「本仓 vs 基线」，基线错则一起错；第四道拿官方规格书
@@ -213,7 +213,7 @@ jobs:
   dtb:
     name: DTB 快验（只编板级 DTS + 板级判据）
     # 只要会走到构建，就必须先过这道门：auto（全链）/ dtb（单独快验）/ build（只构建）
-    # 三种入口都跑。历史坑：task=build 曾跳过本 job，等于「只构建」时 104 条判据
+    # 三种入口都跑。历史坑：task=build 曾跳过本 job，等于「只构建」时 105 条判据
     # （含 gmac0 PHY 的 eee-broken-1000t 断言）一条都没跑，构建前失去 DTS 防线。
     if: |
       (github.event_name != 'workflow_dispatch' || inputs.task == 'auto' || inputs.task == 'dtb' || inputs.task == 'build')
@@ -284,7 +284,7 @@ jobs:
           ls -l /tmp/rk3588-dc-a588.dtb
           md5sum /tmp/rk3588-dc-a588.dtb
 
-      - name: 板级 DTB 断言（104 条，判据 = tools/board-parity-check.py）
+      - name: 板级 DTB 断言（105 条，判据 = tools/board-parity-check.py）
         run: |
           set -e
           python3 a588/tools/board-parity-check.py /tmp/rk3588-dc-a588.dtb
@@ -572,9 +572,9 @@ jobs:
           ls -l /mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
           md5sum /mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
 
-          # ── 全部 DTB 断言：单点化到 tools/board-parity-check.py（104 条，语义绑定）──
+          # ── 全部 DTB 断言：单点化到 tools/board-parity-check.py（105 条，语义绑定）──
           DT=/mnt/ib/dtb/rockchip/rk3588-dc-a588.dtb
-          echo "--- DTB 自证（判据 = tools/board-parity-check.py，共 104 条）---"
+          echo "--- DTB 自证（判据 = tools/board-parity-check.py，共 105 条）---"
           python3 a588/tools/board-parity-check.py "$DT" \
             || { echo "!! DTB 自证失败（见上面逐条 ❌）"; exit 1; }
 
@@ -687,7 +687,9 @@ jobs:
           [ "$dfail" = 0 ] || { echo "!! 网络栈对齐 / .default-network / 更新防护自证失败"; exit 1; }
           echo "    ✅ 网络栈对齐官方标准 + .default-network=eth0 + 更新防护自证通过"
 
-          sudo umount "$PROT"
+          # 注意：$PROT(p2) 在这里**不能**卸载 —— 下面 (3) 写完 armbianEnv 的
+          # rootdev 后，(3b) 要把「引导器 root ↔ p2 实盘 UUID ↔ fstab」三者对齐核验，
+          # 需要 p2 仍挂着。卸载统一挪到 (3b) 末尾。
 
           # (3) armbianEnv.txt: keep armbian's own file; only append what is missing.
           if [ -f /mnt/ib/armbianEnv.txt ]; then
@@ -707,6 +709,15 @@ jobs:
             } | sudo tee /mnt/ib/armbianEnv.txt >/dev/null
           fi
           echo "--- armbianEnv.txt ---"; cat /mnt/ib/armbianEnv.txt
+
+          # (3b) 启动/挂根闭环自证 —— DTB 绿 ≠ 能启动。
+          #      历史：GF 线 DTB 105 条全绿、镜像自证全绿，刷机后停在
+          #      `PARTUUID=614e0000-0000 does not exist → (initramfs)`。
+          #      这里把 boot.scr ↔ armbianEnv.rootdev ↔ p2 实盘 UUID ↔ fstab
+          #      钉死，并顺带核 bcmdhd 固件软链是否真实可用。
+          echo "--- (3b) 启动/挂根闭环（引导器 root ↔ p2 UUID ↔ fstab ↔ WiFi 固件）---"
+          sudo a588/tools/verify-image-gate.sh --mounts /mnt/ib "$PROT" || exit 1
+          sudo umount "$PROT"
 
           sync
           sudo umount /mnt/ib
@@ -820,7 +831,7 @@ jobs:
             echo "| 镜像 | \`$IMGBASE\`（$SIZE 字节） |"
             echo "| 构建框架 | jjm2473/armbian-easepi @ easepi-v26.02（上游指纹 \`${UP_SHA}\`） |"
             echo "| roceos 载荷 | v${ROCEOS_V}（official-roceos.txt pin） |"
-            echo "| 自证 | DTB 104 条判据全绿 + 镜像引导/分区/网络栈/更新防护/roceos 全链自证通过 |"
+            echo "| 自证 | DTB 105 条判据全绿 + 镜像挂根闭环（boot.scr ↔ p2 UUID ↔ fstab ↔ WiFi 固件）+ 分区/网络栈/更新防护/roceos 全链自证通过 |"
             echo "| 校验 | \`${IMGBASE}.sha\`（.img.xz，下载后 \`sha256sum -c\` 用它）/ \`${IMGBASE%.xz}.sha\`（压缩前 .img 留档） |"
             echo ""
             echo "### 刷机"
