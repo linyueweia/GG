@@ -17,6 +17,23 @@
   （实为 EVB7 公版，`model = "Firefly roc-rk3399-pc PLUS"`），只作节点路径参考；
 - **CI 自证**：判据脚本单点化（`tools/`），构建产物逐条断言，不给假绿。
 
+> **与 GF 仓的边界：两套系统，不是「同一系统的两个适配」**
+>
+> | | **GG（本仓）** | **GF** |
+> |---|---|---|
+> | 产物 | **iNextOS** —— 从 `jjm2473/armbian-easepi` 框架**整机构建**的 Debian/Armbian 派生 Linux | 官方 **飞牛 fnOS** 基镜像 + 三件替换（u-boot / DTB / fnEnv.txt） |
+> | 根文件系统 | 本仓自己构建（Armbian rootfs + `roceos` 载荷） | 飞牛官方镜像自带，**不重做** |
+> | 内核 | `linux-rk35xx-vendor` **6.1**（vendor 树） | `unifreq/linux-6.18.y`（**飞牛体系**，可在线更新） |
+> | 包集合 | 按官方 minimal 口径核对（`packages-parity-check.py`） | 飞牛官方源，不介入 |
+> | 引导 | Armbian `BOOT_SCENARIO` → `boot.scr` | 飞牛 `bootflow → boot.scr → fnEnv.txt` |
+> | 更新通道 | `roceos` 跟版（`roceos-sync.py`） | fnOS 在线更新 |
+>
+> 两仓**唯一共享的是板级事实**（同一块 DC-A588、同一份规格书与引脚坐标），
+> DTB 节点路径可互相取证；**内核相关属性必须各按自己的内核树裁定**，不得互抄。
+> 典型例子：GPU `compatible` 在 GG 是 `arm,mali-bifrost`（vendor 6.1 = kbase），
+> 在 GF 是 `rockchip,rk3588-mali-csf` + `arm,mali-valhall`（6.18 走 panthor）——
+> 这不是"两仓口径不一致"，是**两个内核的 of_match 本来就不一样**。
+
 ```
 GG/
 ├── .github/workflows/build.yml       # 唯一工作流：upstream → roceos → dtb → build
