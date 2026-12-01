@@ -424,8 +424,10 @@ AV1D = "/av1d@fdc70000"
 AV1D_IOMMU = "/iommu@fdca0000"
 
 # ---- 官方 EasePi R2 与本板的「同名不同机」冲突点 ----
-# rk3588-easepi-r2.dtb 是飞牛固件在 DC-A588 上**实际跑的那一份**（GG-DTB 仓
-# 05_fnOS_Armbian_20260903 提取件，model="EasePi R2"）。但它不是本板的配置：
+# rk3588-easepi-r2.dtb 与 rk3588-dc-a588.dtb 并列存在于 GG-DTB 仓
+# 05_fnOS_Armbian_20260903 提取件的 BOOT:/dtb/rockchip/ 下（model="EasePi R2"）。
+# 并列 ≠ 本板在用：本仓是 iNextOS(Armbian) 线，与飞牛 fnOS 无关，这里只借用
+# 提取件当「原厂把 R2 配成什么样」的证据。而 R2 不是本板的配置：
 #   · R2 = 4×2.5GbE PCIe 软路由：gmac0/gmac1 全 disabled，SATA 用 fe220/fe230
 #   · 本板 = gmac0 板载千兆 + RTL8111(PCIe) 双口，SATA 只有 fe210
 #   · R2 的 WiFi = ap6255 + SDIO；本板 = AP6275P + PCIe（规格书：WiFi6 802.11ax）
@@ -594,7 +596,7 @@ GROUPS = [
                "定昌出厂 dtsi：vmmc-supply = <&vcc_3v3_sd_s0>")),
     ]),
     ("(2k) 加速器：GPU(kbase) / NPU(三核一体) / RGA / JPEG-Enc —— 这几块错了不会报错，"
-     "只会「命令跑了但没加速」或「NPU 常驻 100%」，比开不起来更难查", [
+     "只会「命令跑了但没加速」或「核占着不干活」，比开不起来更难查", [
         # GPU：vendor 6.1 = ARM kbase，只认 arm,mali-bifrost
         ("gpu@fb000000 okay（Mali-G610 能绑定的前提）", r_status(GPU)),
         ("gpu compatible 含 arm,mali-bifrost（kbase 的 of_match 只有这一串）",

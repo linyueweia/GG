@@ -521,8 +521,15 @@ python3 tools/factory-parity-audit.py factory/rk3588-dc-a588.dtb \
 
 ### 10.9.1 官方 EasePi R2 件：那是「另一台机器」，只作反例基线（2026-12-01）
 
-同一个 fnOS 镜像的 `BOOT:/dtb/rockchip/` 下**同时存在** `rk3588-dc-a588.dtb` 和
-`rk3588-easepi-r2.dtb`（GG-DTB 仓 `05_fnOS_Armbian_20260903`），后者 `model = "EasePi R2"`。
+> **口径先说清**：本仓构建的是 **iNextOS**（`jjm2473/armbian-easepi` @ `easepi-v26.02`
+> 框架的 Debian/Armbian 派生 Linux OS），**不是飞牛 fnOS**。fnOS 只在两处出现，
+> 且都只是**素材来源**：`factory/official-fw/05_fnOS_*.dtb`（对照基线）与
+> GG-DTB 仓的 `05_fnOS_Armbian_20260903/`（DTB 提取件目录）。两者都只提供
+> 「原厂把这块板配成什么样」的证据，不构成本仓的产物形态，也不代表本仓跑过 fnOS。
+
+GG-DTB 仓 `05_fnOS_Armbian_20260903/` 提取件里，`BOOT:/dtb/rockchip/` 下**并列存在**
+`rk3588-dc-a588.dtb` 与 `rk3588-easepi-r2.dtb`，后者 `model = "EasePi R2"`。
+并列存在只是「同一份镜像同时预置了多块板的件」，**不等于本板在用 R2 那份**。
 R2 是 iNextOS 官方支持的 4×2.5GbE 软路由，**不是本板**：
 
 | 项 | 官方 EasePi R2 | 本板 DC-A588（规格书 + 定昌 BSP） |
@@ -535,17 +542,18 @@ R2 是 iNextOS 官方支持的 4×2.5GbE 软路由，**不是本板**：
 | GPU | `rockchip,rk3588-mali-csf` + `arm,mali-valhall` | vendor 6.1 是 kbase：`arm,mali-bifrost` |
 
 **照抄 R2 会同时关掉本板的板载千兆和 SATA0**，并把 WiFi 按 SDIO/AP6255 去找
-（本板是 PCIe/AP6275P）—— 这与实机症状一一对应：WiFi 打不开、NPU 常驻 100%、
-网口/SATA 异常。所以 R2 件在本仓的角色是**反例基线**，不是权威件。
+（本板是 PCIe/AP6275P）—— 也就是说，抄错不是「少个功能」，而是把本板的主网口和
+主存储一起摘掉。所以 R2 件在本仓的角色是**反例基线**，不是权威件。
 
 已落成硬门禁（`board-parity-check.py` 第 (2l) 组 6 条）：gmac0 必须 okay、
 `SATA0@fe210000` 必须 okay、`sata@fe220/230` 不得 okay、`mmc@fe2d0000`(SDIO)
 不得 okay、GPU compatible 不得含 CSF 串。负例自测逐条精确报红。
 
-判断实机到底跑的哪份，一条命令：
+要确认某个已刷镜像实际加载的是哪份 DTB，一条命令：
 
 ```bash
-cat /proc/device-tree/model      # 输出 "EasePi R2" ⇒ 厂商套用了 R2 件；"DCZTL DC A588" ⇒ 用的是本板件
+cat /proc/device-tree/model
+# "DCZTL DC A588" ⇒ 本板件；"EasePi R2" ⇒ 该镜像套的是 R2 件（与本板硬件不符）
 ```
 
 框架层面仍按官方 R2 的做法对齐（`BOOTCONFIG`/`KERNEL_TARGET`/`BOOT_SCENARIO`/
