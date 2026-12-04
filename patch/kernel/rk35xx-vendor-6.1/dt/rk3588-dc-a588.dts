@@ -266,6 +266,10 @@
 	};
 */
 
+	/* GPIO4_B0 是面板指示灯，不是 USB 5V 使能。厂商 rk3588-ztl-a588.dts 里
+	 * 该节点就是 status = "disabled"，全树无任何引用；照抄 RK3588 EVB 的
+	 * USB 供电块会把这颗脚长期拉高，导致指示灯常亮、心跳无效。
+	 */
 	vcc5v0_host: vcc5v0-host {
 		compatible = "regulator-fixed";
 		regulator-name = "vcc5v0_host";
@@ -278,6 +282,32 @@
 		vin-supply = <&vcc5v0_usb>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&vcc5v0_host_en>;
+		status = "disabled";
+	};
+
+	/* 5V 风扇供电使能：GPIO4_A5，高有效。厂商同名节点 vcc5v0-fan，
+	 * boot-on + always-on，开机即供电，风扇直接起转。
+	 */
+	vcc5v0_fan: vcc5v0-fan {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_fan";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-boot-on;
+		regulator-always-on;
+		enable-active-high;
+		gpio = <&gpio4 RK_PA5 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+
+	/* 12V 风扇：pwm3（GPIO3_A2）20kHz 调速，五段温控与厂商一致 */
+	fan: pwm-fan {
+		compatible = "pwm-fan";
+		#cooling-cells = <2>;
+		pwms = <&pwm3 0 50000 0>;
+		cooling-levels = <0 50 100 150 200 255>;
+		rockchip,temp-trips = <50000 1 55000 2 60000 3 65000 4 70000 5>;
+		status = "okay";
 	};
 
 	vcc_mipicsi0: vcc-mipicsi0-regulator {
@@ -747,6 +777,16 @@
 	};
 };
 
+/* 12V 风扇调速通道：pwm3 -> GPIO3_A2。
+ * 注意：rk3588.dtsi 里 pwm3 默认接的是 pwm3m0（GPIO0_D4），那颗脚在本板没接线，
+ * 必须显式切到 pwm3m1-pins，否则 PWM 打到空脚、风扇不转。厂商同此。
+ */
+&pwm3 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm3m1_pins>;
+};
+
 &pwm14 {
 	status = "okay";
 };
@@ -873,20 +913,32 @@
 	status = "okay";
 };
 
+/* USB2 PHY 的供电：必须挂一路「无 GPIO、常开」的 5V，不能挂 vcc5v0_host。
+ * 原因（2026-12-04 实机取证）：本板 vcc5v0_host 的 gpio 就是面板灯脚
+ * （GPIO4_B0），该节点已 disabled；phy-supply 若仍指向它会永久 -EPROBE_DEFER，
+ * 内核报 `rockchip-usb2phy: failed to create phy`，四个 USB 控制器全部 defer
+ * ⇒ 所有 USB 口失效、插盘不识别（LED 与风扇却正常，极易误判）。
+ * 厂商 rk3588-ztl-a588.dts 的同位写法也是挂常开 5V 轨（vcc5v0-usbcon），
+ * 与指示灯脚无关；本板对应节点为 vcc5v0_usb（无 gpio，always-on）。
+ */
 &u2phy0_otg {
-	phy-supply = <&vcc5v0_host>;
+	status = "okay";
+	phy-supply = <&vcc5v0_usb>;
 };
 
 &u2phy1_otg {
-	phy-supply = <&vcc5v0_host>;
+	status = "okay";
+	phy-supply = <&vcc5v0_usb>;
 };
 
 &u2phy2_host {
-	phy-supply = <&vcc5v0_host>;
+	status = "okay";
+	phy-supply = <&vcc5v0_usb>;
 };
 
 &u2phy3_host {
-	phy-supply = <&vcc5v0_host>;
+	status = "okay";
+	phy-supply = <&vcc5v0_usb>;
 };
 
 &can0{

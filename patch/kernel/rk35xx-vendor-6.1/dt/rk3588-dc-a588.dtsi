@@ -127,7 +127,12 @@
 	leds: leds {
 		compatible = "gpio-leds";
 		work_led: work {
-			gpios = <&gpio3 RK_PB7 GPIO_ACTIVE_HIGH>;
+			/* 面板指示灯实物接在 GPIO4_B0（厂商 rk3588-ztl-a588.dts 同此脚）。
+			 * 原写成 gpio3 RK_PB7 是 GT911 触摸屏 reset 脚，灯根本不在这颗脚上，
+			 * 导致 heartbeat 一直在闪一颗不存在的灯、面板长期常亮。
+			 * 该脚同时被 vcc5v0_host 占用且恒高，那个节点已改为 disabled。
+			 */
+			gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "heartbeat";
 		};
 	};
