@@ -785,10 +785,14 @@
 /* 12V 风扇调速通道：pwm3 -> GPIO3_A2。
  * 注意：rk3588.dtsi 里 pwm3 默认接的是 pwm3m0（GPIO0_D4），那颗脚在本板没接线，
  * 必须显式切到 pwm3m1-pins，否则 PWM 打到空脚、风扇不转。厂商同此。
+ * pinctrl-names 必须是 "active"（厂商原值）：vendor 6.1 的 pwm-rockchip 驱动
+ * 是按名字 lookup "active" 再切状态的，写成 "default" 虽然 pinctrl core 会在
+ * probe 前应用一次，但驱动运行期不会重选，实测与实机 dtb 不一致 —— 2026-12-04
+ * 在 192.168.11.177 上热修 dtb 时以 "active" 验证风扇可转，这里与之对齐。
  */
 &pwm3 {
 	status = "okay";
-	pinctrl-names = "default";
+	pinctrl-names = "active";
 	pinctrl-0 = <&pwm3m1_pins>;
 };
 
