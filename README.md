@@ -81,7 +81,7 @@ GG/
 | WiFi | **板载 AP6275P = PCIe WiFi 模组（不是 SDIO）**：宿主 `pcie2x1l0@fe170000`（域 2，出厂就是 `okay`，带 `reset-gpios=GPIO1_PB4`(PERST#) 与 `rockchip,skip-scan-in-resume`）⇒ **出厂即可用，本仓不动**。`wifi_chip_type` 逐字节保留 BSP 原串 `ap6275p` | 模组手册（P=PCIe / S=SDIO）+ 出厂 DTB 控制器状态 + 蓝牙引脚反证（见 10.7） |
 | SYS LED | `work_led` = **GPIO3_B7 / ACTIVE_HIGH / heartbeat**（`/leds/work`，定义在 dtsi）。GPIO4_B0 在本板上是 `vcc5v0-host` 的 5V 使能，**不是** LED | 定昌 BSP dtsi `leds` 节点；本仓另有三份独立 dtsi 逐字节一致佐证 |
 | 4G | mini PCIe 座（**走 USB 通道**，`usbdrd3_1`）；该槽的 PCIe lane 是 `pcie2x1l2@fe190000`（域 4，出厂 `disabled`，保持不动） | 定昌 BSP + 出厂 DTB + 规格书 6.1.26 |
-| 风扇 | **两路，均已实测**：5V 风扇 `vcc5v0-fan`（`GPIO4_A5` 高有效、boot-on+always-on）插上即转；12V 风扇 `pwm3`（`GPIO3_A2`，pwm3m1）经 `pwm-fan` 调速，曲线 **16℃ 起转 / 42℃ 全速**（`cooling-levels` 100/140/180/215/255，`temp-trips` 16/23/30/37/42℃）。厂商原值是 50~70℃ 五段，按业主要求改 | 2026-12-04 实机取证：`gpio-5 (vcc5v0-fan) out hi`、`hwmon0 pwm1` 可写并随温变化 |
+| 风扇 | **两路，均已实测**：5V 风扇 `vcc5v0-fan`（`GPIO4_A5` 高有效、boot-on+always-on）插上即转；12V 风扇 `pwm3`（`GPIO3_B2`，pwm3m1）经 `pwm-fan` 调速，曲线 **16℃ 起转 / 42℃ 全速**（`cooling-levels` 100/140/180/215/255，`temp-trips` 16/23/30/37/42℃）。厂商原值是 50~70℃ 五段，按业主要求改 | 2026-12-04 实机取证：`gpio-5 (vcc5v0-fan) out hi`、`hwmon0 pwm1` 可写并随温变化 |
 | 电源轨（GPIO 使能） | **出厂有两条 GPIO 使能的负载开关**：`vcc-3v8-4g`（GPIO3_B4，4G/mini-PCIe 3.8V）与 `vcc5v0-host`（GPIO4_B0，USB Host 5V），均 boot-on + always-on；`vcc-3v3-sd-s0` 是纯固定 3.3V（TF 卡，无 GPIO）。`fan-regulator` / `vcc3v3-pcie` 出厂确实没有，判据按「必须不存在」反向锁定 | 定昌 BSP dtsi/dts 逐行 + 基线 DTB 全树 |
 
 ## 二、与 T68M 线的关键差异（RK3568 → RK3588 平移要点）
@@ -210,7 +210,7 @@ cp <本仓>/extensions/a588-roceos.sh userpatches/extensions/ && chmod +x userpa
 | 11 | ~~GPIO 排针 IO1 与 WiFi 抢同一个脚~~ —— **已关闭**：2026-11-30 撤回 `&sdio` bring-up（WiFi 实为 PCIe 的 AP6275P），`GPIO3_A0` 回到 IO1 空闲可用 | `spec-pins-crosscheck.py` 现报 IO1/IO2/IO3/IO4 全部 ✅ 空闲 | 判据 (2e+) 已反向锁定「sdio 主控必须 disabled」 |
 | 12 | **USB1(OTG) VBUS 使能脚二义性**：规格书 6.2 表写 `GPIO1-A4-D`，而 BSP 把 `GPIO1_A4` 用作 `rtl8111_isolate`（`pcie2x1l1` 的 pinctrl-0，上拉） | 实测：在 Linux 里 `gpioset` 翻转 GPIO1_A4，同时看 OTG 口 VBUS 电压与 `lspci` 里 RTL8111 是否掉链路。谁响应，规格书 6.2 表就对应哪一边 | `spec-pins-crosscheck.py` 报 ⚠️ |
 | 13 | **ADC1 被音量键占用**：规格书 6.1.14 的 4pin 口第 1 脚 = ADC1（1.8V 模拟输入），而 dtsi 的 `adc-keys` 占 `saradc ch1`，把不同电压解成 vol-up/vol-down/menu/back。**这块板只有电源键、升级&复位键、BOOT 键三种（规格书按键表），没有音量/菜单/返回键 ⇒ `adc-keys` 是 RK 参考板模板残留** | 外部往 ADC1 加电压会被解成按键。若要用外部 ADC，把 `adc_keys` 置 `disabled` 释放 ch1，功能上无损失（那四个键不存在） | `spec-pins-crosscheck.py` 报 ℹ️ |
-| 9 | ~~**风扇**：接口无 GPIO 使能（出厂 DTS 无 fan 节点）~~ —— **已关闭**：2026-12-04 实机确认两路风扇都在——5V 走 `vcc5v0-fan`(GPIO4_A5) 常开、12V 走 `pwm3`(GPIO3_A2)+`pwm-fan` 调速（16℃起转/42℃全速）。出厂 DTS 无 fan 节点是因为厂商把风扇控制放在别的板型/别处，不代表本板没硬件 | `verify-a588-dts.sh` 断言 `vcc5v0-fan` 常开 + `pwm-fan` 在位 + `pwm3` okay |
+| 9 | ~~**风扇**：接口无 GPIO 使能（出厂 DTS 无 fan 节点）~~ —— **已关闭**：2026-12-04 实机确认两路风扇都在——5V 走 `vcc5v0-fan`(GPIO4_A5) 常开、12V 走 `pwm3`(GPIO3_B2)+`pwm-fan` 调速（16℃起转/42℃全速）。出厂 DTS 无 fan 节点是因为厂商把风扇控制放在别的板型/别处，不代表本板没硬件 | `verify-a588-dts.sh` 断言 `vcc5v0-fan` 常开 + `pwm-fan` 在位 + `pwm3` okay |
 | 10 | ~~屏与摄像头接口未使能~~ —— **本项目不需要（无显示/视觉需求）**：LVDS×1、eDP×2、MIPI DSI×1、双 MIPI 摄像头在原厂 DTS 里全是 `disabled` | 业主已确认本机不使用本地屏与摄像头，输出走 HDMI；这四项不作交付要求。将来要用再从 RK3588 EVB 参考 DTS 搬屏参与 sensor 配置 | 不排期 |
 
 ## 七、与上游的同步口径

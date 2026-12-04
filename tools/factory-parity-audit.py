@@ -93,15 +93,15 @@ PROP_WHITELIST = {
         "原厂本板 disabled，等于 12V 风扇口没有调速信号。",
     ("/pwm@fd8b0030", "pinctrl-0"):
         "本仓增强 ⑤：pwm3 默认走 m0（GPIO0_D4，本板未接线），必须显式切到 pwm3m1-pins"
-        "（GPIO3_A2 = 风扇调速脚），与厂商 rk3588-ztl-a588.dts 一致。",
-    ("/syscon@fd5d0000/usb2phy@0/otg-port", "phy-supply"):
+        "（GPIO3_B2 = 风扇调速脚；<3 10> 是 RK_PB2，不是 A2），与厂商 rk3588-ztl-a588.dts 一致。",
+    ("/syscon@fd5d0000/usb2-phy@0/otg-port", "phy-supply"):
         "本仓修正：PHY 供电改指常开的 vcc5v0_usb。原值 vcc5v0_host 的脚是面板灯，"
         "该节点 disabled 后引用它会永久 -EPROBE_DEFER ⇒ 所有 USB 口失效（实机踩过）。",
-    ("/syscon@fd5d4000/usb2phy@4000/otg-port", "phy-supply"):
+    ("/syscon@fd5d4000/usb2-phy@4000/otg-port", "phy-supply"):
         "同上：改指 vcc5v0_usb（常开 5V 轨），避免 PHY 等一个 disabled 的 regulator。",
-    ("/syscon@fd5d8000/usb2phy@8000/host-port", "phy-supply"):
+    ("/syscon@fd5d8000/usb2-phy@8000/host-port", "phy-supply"):
         "同上：改指 vcc5v0_usb（常开 5V 轨），避免 PHY 等一个 disabled 的 regulator。",
-    ("/syscon@fd5dc000/usb2phy@c000/host-port", "phy-supply"):
+    ("/syscon@fd5dc000/usb2-phy@c000/host-port", "phy-supply"):
         "同上：改指 vcc5v0_usb（常开 5V 轨），避免 PHY 等一个 disabled 的 regulator。",
 }
 

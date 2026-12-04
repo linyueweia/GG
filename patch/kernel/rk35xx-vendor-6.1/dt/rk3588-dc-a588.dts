@@ -300,7 +300,7 @@
 		status = "okay";
 	};
 
-	/* 12V 风扇：pwm3（GPIO3_A2）20kHz 调速。
+	/* 12V 风扇：pwm3（GPIO3_B2，pwm3m1）20kHz 调速。
 	 * 曲线按业主要求：16℃ 起转、42℃ 全速（与 GF 仓 fnOS 线一致）。
 	 * 厂商原值是 50/55/60/65/70℃ 五段（对应 cooling-levels 1..5）；
 	 * 这里改成 16/23/30/37/42℃ 五段，档位 100/140/180/215/255 ≈ 线性。
@@ -782,8 +782,12 @@
 	};
 };
 
-/* 12V 风扇调速通道：pwm3 -> GPIO3_A2。
- * 注意：rk3588.dtsi 里 pwm3 默认接的是 pwm3m0（GPIO0_D4），那颗脚在本板没接线，
+/* 12V 风扇调速通道：pwm3 -> GPIO3_B2（pwm3m1，pinctrl = <3 10 0x0b>）。
+ * 注意 RK 的脚号：<3 10> 是 RK_PB2（= GPIO3_B2），不是 A2 —— A0~A7 才是 0~7。
+ * 这颗脚在规格书 V04 里同时被标成「6.1.16 排针 IO3」，即排针与风扇 PWM 共用一颗球；
+ * 本项目要风扇调速，故采信厂商接线（厂商 rk3588-ztl-a588.dts 同此：pwm3m1-pins
+ * 接 pwm-fan），IO3 的普通 GPIO 用途一并放弃。
+ * 另：rk3588.dtsi 里 pwm3 默认接的是 pwm3m0（GPIO0_D4），那颗脚在本板没接线，
  * 必须显式切到 pwm3m1-pins，否则 PWM 打到空脚、风扇不转。厂商同此。
  * pinctrl-names 必须是 "active"（厂商原值）：vendor 6.1 的 pwm-rockchip 驱动
  * 是按名字 lookup "active" 再切状态的，写成 "default" 虽然 pinctrl core 会在

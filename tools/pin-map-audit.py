@@ -140,10 +140,15 @@ def main(argv):
     c_reuse = {k: v for k, v in c.items() if v[0] <= v[1]}
     print("--- C1. 出厂消费者被移除（功能错位，必须为 0）---")
     for k in sorted(c_shift):
-        print("  %-10s\n     出厂: %s\n     本仓: %s"
-              % (pn(*k), " , ".join(sorted(c_shift[k][0])),
+        mark = "✅" if k in EXPECTED_SHIFT else "❌"
+        print("  %s %-10s\n     出厂: %s\n     本仓: %s"
+              % (mark, pn(*k), " , ".join(sorted(c_shift[k][0])),
                  " , ".join(sorted(c_shift[k][1]))))
-    print("  —— 小计 %d" % len(c_shift))
+        if k in EXPECTED_SHIFT:
+            print("     依据: %s" % EXPECTED_SHIFT[k])
+    c_shift_unreg = {k: v for k, v in c_shift.items() if k not in EXPECTED_SHIFT}
+    print("  —— 小计 %d（已登记 %d，未登记 %d）"
+          % (len(c_shift), len(c_shift) - len(c_shift_unreg), len(c_shift_unreg)))
     print("--- C2. 同脚复用（出厂消费者仍在，本仓多挂；须有据）---")
     unregistered = {k: v for k, v in c_reuse.items() if k not in EXPECTED_REUSE}
     for k in sorted(c_reuse):
@@ -157,11 +162,21 @@ def main(argv):
             print("     依据: 未登记 —— 要么补一条 EXPECTED_REUSE，要么改回单消费者")
     print("  —— 小计 %d（已登记 %d，未登记 %d）"
           % (len(c_reuse), len(c_reuse) - len(unregistered), len(unregistered)))
-    return 1 if (a_unreg or c_shift or unregistered) else 0
+    return 1 if (a_unreg or c_shift_unreg or unregistered) else 0
 
 
 # A 类登记：{(bank, pin): 理由}。出厂脚在本仓"没有消费者"通常是漏接，只有
 # 「实机证明出厂登记本身就是错的」才允许登记 —— 登记后仍打印，但不再判红。
+# C1 类登记：{(bank, pin): 理由}。出厂在同一脚挂了多个消费者，本仓只去掉其中一个
+# （其余保留）—— 若去掉的那个是出厂错标，也必须登记，否则 C1 恒红会让门禁失去意义。
+EXPECTED_SHIFT = {
+    (3, 15): "GPIO3_B7：出厂同脚挂了两个消费者 —— /i2c@fead0000/ts@14::reset-gpio"
+             "（GT911 触摸复位）与 /leds/work::gpios（面板灯）。2026-12-04 实机双向取证"
+             "（拉低灯灭、拉高灯亮；heartbeat 时 brightness 在 0/1 跳；debugfs 里 "
+             "`gpio-8 (work)` 在 GPIO4_B0）证明面板灯实际接 GPIO4_B0，出厂把灯错标在 B7。"
+             "本仓把 LED 移到 GPIO4_B0 后，B7 只剩 GT911 复位 —— 少掉的这个 LED 消费者"
+             "正是要纠正的那条错标，故 C1 计 1 属正确结果。",
+}
 EXPECTED_DROP = {
     (3, 15): "GPIO3_B7 出厂登记为 /leds/work`gpios`，但 2026-12-04 实机双向取证"
              "（拉低灯灭、拉高灯亮；heartbeat 时 brightness 在 0/1 跳）证明面板灯"
@@ -182,6 +197,14 @@ EXPECTED_REUSE = {
              "供 wlan-platdata 上电时序用）。两者共用同一电平语义，不构成争用；"
              "本仓的实现是把 pwrseq 的 pinctrl-0 直接指向原厂 wifi_poweren_gpio，"
              "没有另建同脚 pinctrl。",
+    (4, 5): "GPIO4_A5 = 5V 风扇电源使能（本仓 /vcc5v0-fan）。出厂同脚登记在定昌私有节点 "
+            "/ztl_upan_data::fun_gpios（compatible = ztl-upan-data，给 USB-UPAN 硬盘"
+            "供电），但该驱动不在 Armbian/iNextOS 内核树里：实机 `lsmod` 无 upan 模块，"
+            "debugfs 里该脚只有 `gpio-133 (vcc5v0-fan) out hi` 一个消费者 —— 出厂登记"
+            "在本固件里没有任何消费者，故不构成争用。",
+            # ↑ 依据来自 2026-12-04 实机（192.168.11.177）取证：
+            #   fdtget /ztl_upan_data fun_gpios → 243 5 0（243 = gpio4 控制器）
+            #   grep gpio-133 /sys/kernel/debug/gpio → 单一消费者 vcc5v0-fan
 }
 
 

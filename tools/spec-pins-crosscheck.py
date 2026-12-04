@@ -71,7 +71,12 @@ SPEC_PINS = [
     ("GPIO 排针 IO1",     "6.1.16", 3,  0, None,     "规格书标 GPIO3_A0",
      "SDIO bring-up 已于 2026-11-30 撤回（WiFi 实为 PCIe 的 AP6275P），该脚归 IO1 自由使用；若将来改回 SDIO 方案，A0 会被 D0 占用，二者不可兼得"),
     ("GPIO 排针 IO2",     "6.1.16", 3, 11, None,     "规格书标 GPIO3_B3", None),
-    ("GPIO 排针 IO3",     "6.1.16", 3, 10, None,     "规格书标 GPIO3_B2", None),
+    ("GPIO 排针 IO3",     "6.1.16", 3, 10, None,     "规格书标 GPIO3_B2",
+     "GPIO3_B2 = PWM3_M1，定昌 BSP 自己就把它接成 12V 风扇调速（厂商 "
+     "rk3588-ztl-a588.dts：pwm3m1-pins = <3 10 0x0b>，pwm-fan 的 pwms 指 pwm3，"
+     "pwm3 的 pinctrl-0 就是这组），所以「排针 IO3 可自由使用」与风扇调速在同一颗球上，"
+     "二者不可兼得。本项目要风扇调速 ⇒ 采信厂商接线，放弃 IO3 的 GPIO 用途；"
+     "若将来要用 IO3 当普通 IO，必须同时关掉 12V 风扇调速（pwm3 disabled）。"),
     ("GPIO 排针 IO4",     "6.1.16", 1, 30, None,     "规格书标 GPIO1_D6（1.8V 域，注意电平）", None),
     # 6.1.17 EDP0 背光
     ("EDP0 背光使能",     "6.1.17", 3,  6, "lcd|bl|backlight", "BL_EN，屏未启用时为自由脚", None),

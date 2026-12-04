@@ -272,6 +272,10 @@ def r_gpio_not(path, prop, bank, why=""):
 def r_ph(path, prop, target, why=""):
     """断言单 cell phandle 属性指向指定节点（supply 类）。"""
     def rule(n, ph):
+        # 节点不存在与属性缺失必须分开报：两者混成一句「缺属性」会让
+        # 「路径写错」看起来像「DTS 少写一行」（2026-12-04 CI 踩过）。
+        if path not in n:
+            return "节点 %s 不存在" % path
         v = n.get(path, {}).get(prop)
         if v is None:
             return "%s 缺属性 %s" % (path, prop)
@@ -414,10 +418,15 @@ FAN = "/fan-regulator"                          # 风扇 5V：GPIO4_A5 高有效
 V38 = "/vcc-3v8-4g"                             # 4G/USB3 3.8V：GPIO3_B4 低有效
 V5H = "/vcc5v0-host"                            # USB host 5V：GPIO4_B0 高有效
 V5U = "/vcc5v0-usb"                             # 常开 5V 轨（无 GPIO）——PHY 的 phy-supply 指这里
-U2PHY_PORTS = ("/syscon@fd5d0000/usb2phy@0/otg-port",
-               "/syscon@fd5d4000/usb2phy@4000/otg-port",
-               "/syscon@fd5d8000/usb2phy@8000/host-port",
-               "/syscon@fd5dc000/usb2phy@c000/host-port")
+# 节点名务必是 usb2-phy@（带连字符）：rk3588s.dtsi 里是
+#   usb2phy0_grf: syscon@fd5d0000 { u2phy0: usb2-phy@0 { u2phy0_otg: otg-port {} } }
+# 2026-12-04 CI 首跑把这里写成 usb2phy@0（少了连字符）⇒ 节点查不到，
+# 4 条断言一起「缺属性 phy-supply」，DTB 其实完全正确。路径已按实机
+# `fdtget -l /boot/dtb/rockchip/rk3588-dc-a588.dtb /syscon@fd5d0000` 逐段核对。
+U2PHY_PORTS = ("/syscon@fd5d0000/usb2-phy@0/otg-port",
+               "/syscon@fd5d4000/usb2-phy@4000/otg-port",
+               "/syscon@fd5d8000/usb2-phy@8000/host-port",
+               "/syscon@fd5dc000/usb2-phy@c000/host-port")
 V33P = "/vcc3v3-pcie"                           # mini PCIe 3.3V：GPIO2_B4 高有效
 V33SD = "/vcc-3v3-sd-s0"                        # TF 3.3V（无 GPIO，VCC3V3_S3 供电）
 USB2_NODES = ("/usb@fc800000", "/usb@fc840000", "/usb@fc880000", "/usb@fc8c0000")
