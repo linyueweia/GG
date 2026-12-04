@@ -120,8 +120,13 @@ def main(argv):
 
     print("=== A. 出厂有 GPIO 消费者、本仓没有（该脚悬空）===")
     for k in sorted(a):
-        print("  %-10s 出厂: %s" % (pn(*k), " , ".join(sorted(a[k]))))
-    print("  —— 小计 %d" % len(a))
+        mark = "✅" if k in EXPECTED_DROP else "❌"
+        print("  %s %-10s 出厂: %s" % (mark, pn(*k), " , ".join(sorted(a[k]))))
+        if k in EXPECTED_DROP:
+            print("     依据: %s" % EXPECTED_DROP[k])
+    a_unreg = {k: v for k, v in a.items() if k not in EXPECTED_DROP}
+    print("  —— 小计 %d（已登记 %d，未登记 %d）"
+          % (len(a), len(a) - len(a_unreg), len(a_unreg)))
 
     print("\n=== B. 本仓有、出厂没有（新增/挪用，须有据）===")
     for k in sorted(b):
@@ -152,12 +157,26 @@ def main(argv):
             print("     依据: 未登记 —— 要么补一条 EXPECTED_REUSE，要么改回单消费者")
     print("  —— 小计 %d（已登记 %d，未登记 %d）"
           % (len(c_reuse), len(c_reuse) - len(unregistered), len(unregistered)))
-    return 1 if (a or c_shift or unregistered) else 0
+    return 1 if (a_unreg or c_shift or unregistered) else 0
 
+
+# A 类登记：{(bank, pin): 理由}。出厂脚在本仓"没有消费者"通常是漏接，只有
+# 「实机证明出厂登记本身就是错的」才允许登记 —— 登记后仍打印，但不再判红。
+EXPECTED_DROP = {
+    (3, 15): "GPIO3_B7 出厂登记为 /leds/work`gpios`，但 2026-12-04 实机双向取证"
+             "（拉低灯灭、拉高灯亮；heartbeat 时 brightness 在 0/1 跳）证明面板灯"
+             "实际接在 GPIO4_B0。GPIO3_B7 是 GT911 触摸屏 reset（本板无屏，i2c5 "
+             "disabled），不可能是指示灯 ⇒ 出厂这颗脚的 LED 消费者属错标，本仓移除是纠错。",
+}
 
 # C2 同脚复用登记：{(bank, pin): 理由}。命中＝已核对过、语义不冲突；
 # 未登记的同脚复用一律判红（"须有据"要落到代码里，不能只写在文档里）。
 EXPECTED_REUSE = {
+    (4, 8): "GPIO4_B0：出厂只挂 vcc5v0-host::gpio（USB host 5V 使能），本仓把该脚"
+            "交给 /leds/work，同时保留 vcc5v0-host 节点但置 status=disabled —— disabled "
+            "的 regulator-fixed 不会 probe、不会驱动该脚（实机 debugfs 里只有 "
+            "`gpio-8 (work) out hi`，没有 vcc5v0-host 消费者），故不构成争用。"
+            "留节点是为了让出厂审计能逐条对照，不是为了启用它。",
     (0, 20): "GPIO0_C4 = WiFi REG_ON：WIFI,poweren_gpio 与 sdio-pwrseq::reset-gpios "
              "同指此脚，是 RK3588 EVB 官方写法（pwrseq 在 mmc 枚举前拉复位，poweren "
              "供 wlan-platdata 上电时序用）。两者共用同一电平语义，不构成争用；"

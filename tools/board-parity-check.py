@@ -369,6 +369,28 @@ def r_absent(path, why=""):
     return rule
 
 
+
+def _u2phy_phy_supply_rule():
+    """四个 USB2 PHY 口的 phy-supply 必须指向常开 5V 轨。
+
+    2026-12-04 实机事故：phy-supply 指向已 disabled 的 vcc5v0-host ⇒
+    devm_regulator_get 永久 -EPROBE_DEFER ⇒ `rockchip-usb2phy: failed to create phy`
+    ⇒ 所有 USB 控制器 defer，插盘不识别（灯/风扇却全正常，极易误判）。
+    """
+    subs = [(p, r_ph(p, "phy-supply", V5U,
+                     "挂到 disabled 的 vcc5v0-host 会永久 -EPROBE_DEFER ⇒ 所有 USB 口失效"))
+            for p in U2PHY_PORTS]
+
+    def rule(n, ph):
+        errs = []
+        for _p, rr in subs:
+            e = rr(n, ph)
+            if e:
+                errs.append(e)
+        return "；".join(errs) if errs else None
+    return rule
+
+
 # ---------------------------------------------------------------- 判据表
 G0 = "/ethernet@fe1b0000"                       # gmac0（板上唯一 GMAC，eth0）
 PHY0 = G0 + "/mdio/phy@1"              # rgmii_phy reg=<0x1>
@@ -391,6 +413,11 @@ LEDS = "/leds/work"                             # 板载 SYS LED（出厂唯一 
 FAN = "/fan-regulator"                          # 风扇 5V：GPIO4_A5 高有效
 V38 = "/vcc-3v8-4g"                             # 4G/USB3 3.8V：GPIO3_B4 低有效
 V5H = "/vcc5v0-host"                            # USB host 5V：GPIO4_B0 高有效
+V5U = "/vcc5v0-usb"                             # 常开 5V 轨（无 GPIO）——PHY 的 phy-supply 指这里
+U2PHY_PORTS = ("/syscon@fd5d0000/usb2phy@0/otg-port",
+               "/syscon@fd5d4000/usb2phy@4000/otg-port",
+               "/syscon@fd5d8000/usb2phy@8000/host-port",
+               "/syscon@fd5dc000/usb2phy@c000/host-port")
 V33P = "/vcc3v3-pcie"                           # mini PCIe 3.3V：GPIO2_B4 高有效
 V33SD = "/vcc-3v3-sd-s0"                        # TF 3.3V（无 GPIO，VCC3V3_S3 供电）
 USB2_NODES = ("/usb@fc800000", "/usb@fc840000", "/usb@fc880000", "/usb@fc8c0000")
@@ -560,16 +587,16 @@ GROUPS = [
         ("rk806 无主线裸名 system-power-controller（误加不会被 vendor 6.1 识别）",
          r_not_has(PMIC, "system-power-controller", "A588 出厂 DTB 无此属性")),
     ]),
-    ("(2i) 板载 SYS LED = GPIO3_B7 高有效 + heartbeat（定昌 BSP dtsi /leds/work 原值；"
-     "GPIO4_B0 在本板上是 vcc5v0-host 的使能脚，拿来点灯会让 USB 5V 随 LED 翻转）", [
+    ("(2i) 板载 SYS LED = GPIO4_B0 高有效 + heartbeat（2026-12-04 实机双向取证："
+     "拉低灯灭、拉高灯亮。旧口径 GPIO3_B7 是 GT911 触摸屏 reset 脚，灯不接在那儿）", [
         ("/leds 节点存在且 compatible=gpio-leds", r_has("/leds", "compatible")),
-        ("work_led 引脚 = <&gpio3 PB7 ACTIVE_HIGH>（出厂原值）",
-         r_gpio(LEDS, "gpios", GPIO3, 15, 0)),
+        ("work_led 引脚 = <&gpio4 PB0 ACTIVE_HIGH>（实机确证）",
+         r_gpio(LEDS, "gpios", GPIO4, 8, 0)),
         ("work_led 默认触发器 = heartbeat（出厂原值）",
          r_str(LEDS, "linux,default-trigger", "heartbeat")),
-        ("work_led 绝不可指向 GPIO4_B0（那是 vcc5v0-host 的 5V 使能，同脚会抢供电）",
-         r_gpio_not(LEDS, "gpios", GPIO4,
-                    "GPIO4_B0 在定昌出厂件里是 vcc5v0-host 使能脚，不是 LED")),
+        ("work_led 绝不可指向 GPIO3_B7（GT911 触摸 reset：心跳闪一颗没人看的灯）",
+         r_gpio_not(LEDS, "gpios", GPIO3,
+                    "GPIO3_B7 是 GT911 触摸屏 reset 脚，不是指示灯")),
     ]),
     ("(2j) 负载开关正向断言：定昌出厂件里 4G 3.8V 与 USB host 5V 都是 GPIO 使能的 "
      "regulator-fixed，TF 3.3V 是常供轨；缺任一 = 对应接口不上电。"
@@ -582,12 +609,14 @@ GROUPS = [
          r_gpio(V38, "gpio", GPIO3, 12, 0)),
         ("vcc-3v8-4g 常开（regulator-always-on：模组待机也要供电）",
          r_has_bool(V38, "regulator-always-on")),
-        ("/vcc5v0-host 必须存在（4 个 USB Host 口 5V）",
-         r_has(V5H, "compatible", "定昌出厂 dtsi 有 vcc5v0-host")),
-        ("vcc5v0-host 使能脚 = <&gpio4 PB0 ACTIVE_HIGH>（出厂原值）",
+        ("/vcc5v0-host 节点保留（供出厂审计对照）",
+         r_has(V5H, "compatible", "保留节点名以对照出厂审计")),
+        ("vcc5v0-host 使能脚仍是 <&gpio4 PB0>（原值保留；disabled 时不驱动）",
          r_gpio(V5H, "gpio", GPIO4, 8, 0)),
-        ("vcc5v0-host 常开（regulator-always-on）",
-         r_has_bool(V5H, "regulator-always-on")),
+        ("vcc5v0-host status = disabled（GPIO4_B0 是面板灯，启用会把灯长期拉高）",
+         r_status(V5H, "disabled")),
+        ("4 个 USB2 PHY 的 phy-supply 必须指向 vcc5v0_usb（常开 5V 轨）",
+         _u2phy_phy_supply_rule()),
         ("/vcc3v3-pcie 不得存在（mini PCIe 3.3V 由 3V3 直供，出厂无此轨）",
          r_absent(V33P, "定昌出厂件无此轨")),
         ("/vcc-3v3-sd-s0 必须存在（TF 卡 3.3V 轨，出厂 dtsi 原值）",
@@ -715,16 +744,18 @@ def synth_tree():
         "/usbhost3_0": {"status": _s("okay")},
         "/usbhost3_0/usb@fcd00000": {"status": _s("okay")},
         PMIC: {},
-        # 板载 SYS LED：出厂 /leds/work = GPIO3_B7 ACTIVE_HIGH + heartbeat
+        # 板载 SYS LED：/leds/work = GPIO4_B0 ACTIVE_HIGH + heartbeat（实机取证）
         GPIO3: {"phandle": _p32(0x06)},
         "/leds": {"compatible": _s("gpio-leds")},
-        LEDS: {"gpios": _p32(0x06, 15, 0),
+        LEDS: {"gpios": _p32(0x02, 8, 0),
                "linux,default-trigger": _s("heartbeat")},
         # 出厂电源轨：4G 3.8V（GPIO3_B4）、USB host 5V（GPIO4_B0）、TF 3.3V（常供）
         V38: {"compatible": _s("regulator-fixed"), "gpio": _p32(0x06, 12, 0),
               "regulator-always-on": b""},
         V5H: {"compatible": _s("regulator-fixed"), "gpio": _p32(0x02, 8, 0),
-              "regulator-always-on": b""},
+              "status": _s("disabled")},
+        V5U: {"compatible": _s("regulator-fixed"), "regulator-always-on": b"",
+              "phandle": _p32(0x30)},
         V33SD: {"compatible": _s("regulator-fixed")},
         # 板载无线：WiFi 走 PCIe（l0 已 okay、DTS 不动）；sdio 主控保持出厂 disabled；
         # 蓝牙与 uart8 按本项目需求关闭（撤回 2026-11-30 之前的 SDIO bring-up）
@@ -751,6 +782,8 @@ def synth_tree():
     }
     for p in RGA + JPEGE:
         t[p] = {"status": _s("okay")}
+    for p in U2PHY_PORTS:
+        t[p] = {"status": _s("okay"), "phy-supply": _p32(0x30)}
     for p in USB2_NODES:
         t[p] = {"status": _s("okay")}
     for p in IP_BLOCKS:
@@ -806,10 +839,10 @@ def selftest():
         ("pcie2x1l1 bus-range 0x30→0x40（eth1 命名失配）", [(pic(PCIE_RTL8111, "bus-range"), _p32(0x40))]),
         ("work_led 触发器 heartbeat→timer（灯变常亮，看不到心跳）", None,
          lambda t: t[LEDS].__setitem__("linux,default-trigger", _s("timer"))),
-        ("work_led 误指向 GPIO4_B0（那是 vcc5v0-host 的 5V 使能，同脚抢供电）", None,
-         lambda t: t[LEDS].__setitem__("gpios", _p32(0x02, 8, 0)), 2),
+        ("work_led 误指向 GPIO3_B7（GT911 触摸 reset，心跳闪一颗没人看的灯）", None,
+         lambda t: t[LEDS].__setitem__("gpios", _p32(0x06, 15, 0)), 2),
         ("work_led 极性 HIGH→LOW（灯常亮/常灭，看不出状态）", None,
-         lambda t: t[LEDS].__setitem__("gpios", _p32(0x06, 15, 1))),
+         lambda t: t[LEDS].__setitem__("gpios", _p32(0x02, 8, 1))),
         ("vepu 擅自使能（出厂 disabled，与 rkvenc 重叠白占资源）", None,
          lambda t: t["/vepu@fdb50000"].__setitem__("status", _s("okay"))),
         ("rng 被关掉（出厂 okay，关掉则 hw_random 退到软件熵池）", None,
@@ -820,8 +853,10 @@ def selftest():
          lambda t: t.pop(V38), 3),
         ("vcc-3v8-4g 使能脚 PB4→PB5（点错脚）", None,
          lambda t: t[V38].__setitem__("gpio", _p32(0x06, 13, 0))),
-        ("vcc5v0-host 去掉 always-on（休眠后 USB 断电）", None,
-         lambda t: t[V5H].pop("regulator-always-on")),
+        ("vcc5v0-host 被误启用（GPIO4_B0 是面板灯，灯会常亮、心跳失效）", None,
+         lambda t: t[V5H].__setitem__("status", _s("okay"))),
+        ("USB2 PHY 的 phy-supply 指向非 5V 轨（PHY 拿不到 regulator ⇒ 所有 USB 口失效）", None,
+         lambda t: t[U2PHY_PORTS[0]].__setitem__("phy-supply", _p32(0x02))),
         ("TF 槽去掉 vmmc-supply（卡槽无 3.3V，TF 不识别）", None,
          lambda t: t[TF].pop("vmmc-supply")),
         ("usbdrd_dwc3_0 改回 otg（出厂是 host）", None,

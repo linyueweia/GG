@@ -59,6 +59,12 @@ WHITELIST = {
         "2026-11-30 实机事故：内核 CONFIG_FIQ_DEBUGGER=y，该节点使能时会独占 uart2 并注册成"
         "ttyFIQ0，使 Armbian 的 console=ttyS2 静默失效、串口在内核接手后零输出。本仓 console"
         "走框架 ttyS2（见 &uart2），故必须关闭。不引导 Android，原厂 FIQ 通道无用。",
+    # 2026-12-04 实机取证：GPIO4_B0 是**面板指示灯**（拉低灯灭/拉高灯亮），原厂把它
+    # 同时当 USB host 5V 使能 ⇒ 灯被长期拉高，常亮不闪。关掉本节点，脚交还 gpio-leds。
+    "/vcc5v0-host":
+        "本仓增强 ④：GPIO4_B0 实为面板灯，原厂把它当 USB host 5V 使能、恒高 ⇒ 灯常亮、"
+        "heartbeat 无效。关闭本节点后该脚归 /leds/work；USB 供电不受影响（PHY 的 phy-supply"
+        "改指常开的 vcc5v0_usb，实机插盘正常）。",
 }
 
 # 属性级白名单：原厂使能节点里允许不同的具体属性（path, prop）→ 理由
@@ -78,6 +84,25 @@ PROP_WHITELIST = {
         "rx_clk_runs_in_lpi=0 调 phy_init_eee ⇒ clk_stop_enable=1 ⇒ LPI 期间停 xMII RX "
         "时钟 ⇒ 唤醒竞争失败即静默丢帧（carrier 仍 up、协商仍 1000M、错误计数不涨）。"
         "H88K 同 PHY 同内核实机定案；内核树另有 13 个 DTS 同写法。",
+    # 2026-12-04 实机取证（灯 / 风扇 / USB 供电三件事）
+    ("/leds/work", "gpios"):
+        "本仓修正：面板灯实物接 GPIO4_B0（实机拉低灯灭、拉高灯亮，双向验证）。原厂写"
+        "GPIO3_B7 是 GT911 触摸屏 reset 脚，心跳一直在闪一颗没人看的灯。",
+    ("/pwm@fd8b0030", "status"):
+        "本仓增强 ⑤：打开 pwm3 给 12V 风扇调速（厂商真件 pwm-fan 同用 pwm@fd8b0030）。"
+        "原厂本板 disabled，等于 12V 风扇口没有调速信号。",
+    ("/pwm@fd8b0030", "pinctrl-0"):
+        "本仓增强 ⑤：pwm3 默认走 m0（GPIO0_D4，本板未接线），必须显式切到 pwm3m1-pins"
+        "（GPIO3_A2 = 风扇调速脚），与厂商 rk3588-ztl-a588.dts 一致。",
+    ("/syscon@fd5d0000/usb2phy@0/otg-port", "phy-supply"):
+        "本仓修正：PHY 供电改指常开的 vcc5v0_usb。原值 vcc5v0_host 的脚是面板灯，"
+        "该节点 disabled 后引用它会永久 -EPROBE_DEFER ⇒ 所有 USB 口失效（实机踩过）。",
+    ("/syscon@fd5d4000/usb2phy@4000/otg-port", "phy-supply"):
+        "同上：改指 vcc5v0_usb（常开 5V 轨），避免 PHY 等一个 disabled 的 regulator。",
+    ("/syscon@fd5d8000/usb2phy@8000/host-port", "phy-supply"):
+        "同上：改指 vcc5v0_usb（常开 5V 轨），避免 PHY 等一个 disabled 的 regulator。",
+    ("/syscon@fd5dc000/usb2phy@c000/host-port", "phy-supply"):
+        "同上：改指 vcc5v0_usb（常开 5V 轨），避免 PHY 等一个 disabled 的 regulator。",
 }
 
 # 前缀级属性豁免：(节点前缀, 属性名或 None=任意属性) → 理由
