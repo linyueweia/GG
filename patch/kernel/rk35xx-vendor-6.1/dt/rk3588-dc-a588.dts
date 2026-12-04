@@ -300,13 +300,18 @@
 		status = "okay";
 	};
 
-	/* 12V 风扇：pwm3（GPIO3_A2）20kHz 调速，五段温控与厂商一致 */
+	/* 12V 风扇：pwm3（GPIO3_A2）20kHz 调速。
+	 * 曲线按业主要求：16℃ 起转、42℃ 全速（与 GF 仓 fnOS 线一致）。
+	 * 厂商原值是 50/55/60/65/70℃ 五段（对应 cooling-levels 1..5）；
+	 * 这里改成 16/23/30/37/42℃ 五段，档位 100/140/180/215/255 ≈ 线性。
+	 * 低于 16℃ 停转（level 0 = pwm 0）。
+	 */
 	fan: pwm-fan {
 		compatible = "pwm-fan";
 		#cooling-cells = <2>;
 		pwms = <&pwm3 0 50000 0>;
-		cooling-levels = <0 50 100 150 200 255>;
-		rockchip,temp-trips = <50000 1 55000 2 60000 3 65000 4 70000 5>;
+		cooling-levels = <0 100 140 180 215 255>;
+		rockchip,temp-trips = <16000 1 23000 2 30000 3 37000 4 42000 5>;
 		status = "okay";
 	};
 
