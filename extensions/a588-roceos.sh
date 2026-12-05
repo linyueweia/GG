@@ -23,7 +23,7 @@
 # ══════════════════════════════════════════════════════════════════════════
 
 # 载荷 sha256（必须与 official-roceos.txt 的 payload_sha256 同值，CI 有断言）
-ROCEOS_PAYLOAD_SHA256="cc645987c8a356644a509a50646effe4205f70c5cb85d1ce900a9e7c0a41db75"
+ROCEOS_PAYLOAD_SHA256="e0009bc4ff17d6ee7e8d2b0d3cbf3f731562186377f1dbf5d71680f8d87c3d63"
 
 function post_post_debootstrap_tweaks__a588_roceos() {
 	display_alert "Installing roceos web UI (DC_A588)" "$EXTENSION" "info"
